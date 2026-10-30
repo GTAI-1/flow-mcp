@@ -71,8 +71,26 @@ async function launchChrome(): Promise<void> {
   throw new Error(`Chrome started but CDP port ${CDP_PORT} never came up.`);
 }
 
+// Playwright dismisses any alert/confirm the Flow Chrome shows when nothing listens for it. When the user closes that
+// dialog by hand first (the Chrome window is theirs to click in), the dismissal fails with "No dialog is showing" as a
+// promise nobody awaits, and Node then exits the whole process (2026-10-30: Flow Studio went "Server offline" mid-use).
+// Owning the dialog ourselves, with the failure swallowed, keeps the server up; the last-resort handler below covers any
+// other rejection Playwright raises from inside its event loop.
+const watchDialogs = (page: Page): void => {
+  page.on("dialog", (dialog) => void dialog.dismiss().catch(() => {}));
+};
+let guarded = false;
+const guardProcess = (): void => {
+  if (guarded) return;
+  guarded = true;
+  process.on("unhandledRejection", (err) => {
+    console.error(`flow-mcp: ignored a stray error from the Chrome connection: ${err instanceof Error ? err.message : String(err)}`);
+  });
+};
+
 export async function getBrowser(): Promise<Browser> {
   if (browser?.isConnected()) return browser;
+  guardProcess();
   if (!(await cdpUp())) await launchChrome();
   try {
     browser = await chromium.connectOverCDP(CDP_URL);
@@ -84,6 +102,10 @@ export async function getBrowser(): Promise<Browser> {
     await fetch(`${CDP_URL}/json/new?${inEnglish(FLOW_URL)}`, { method: "PUT" }).catch(() => undefined);
     await new Promise((r) => setTimeout(r, 2500));
     browser = await chromium.connectOverCDP(CDP_URL);
+  }
+  for (const context of browser.contexts()) {
+    context.pages().forEach(watchDialogs);
+    context.on("page", watchDialogs);
   }
   return browser;
 }
