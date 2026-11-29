@@ -52,6 +52,8 @@ input:focus,select:focus,textarea:focus{border-color:var(--tally)}
 .seg button{flex:1 1 0;min-width:0;min-height:42px;padding:0 10px;font:700 16px var(--mono);color:var(--bone);background:var(--ink);border:2px solid var(--line);border-radius:10px;cursor:pointer}
 .seg button.on{background:var(--bone);color:var(--ink);border-color:var(--bone)}
 .seg button:disabled{opacity:.3;cursor:not-allowed}
+.seg.long-duration button{flex:0 0 calc((100% - 36px)/7);min-width:42px;padding:0 3px}
+@media(max-width:600px){.seg.long-duration button{flex-basis:calc((100% - 18px)/4)}}
 .grid2{display:grid;gap:0 12px}
 .grid2 label.f:first-child{margin-top:12px}
 @media(min-width:620px){.grid2{grid-template-columns:1fr 1fr}}
@@ -488,14 +490,12 @@ const hashTab = () => { const t = location.hash.slice(1); return $(`#tabs button
 addEventListener("hashchange", () => { const t = hashTab(); if (t) showTab(t); });
 
 /* ---------- segmented controls ---------- */
-// Lengths offered per model. Omni 1.2 takes any second from 3 to 15; these are the useful steps.
-const durations = () => (S.shots.model.startsWith("Omni 1.2") ? [4, 6, 8, 10, 12, 15] : [4, 6, 8, 10]);
 const SEGS = {
   f_aspect: { get: () => S.frames.aspect, set: (v) => (S.frames.aspect = v), opts: ["16:9", "9:16", "1:1", "4:3", "3:4"] },
   f_variants: { get: () => S.frames.variants, set: (v) => (S.frames.variants = +v), opts: [1, 2, 3, 4] },
   f_engine: { get: () => S.frames.engine, set: (v) => (S.frames.engine = v), opts: ["exact", "agent"], labels: { exact: "One by one", agent: "Flow agent · all at once" } },
   s_aspect: { get: () => S.shots.aspect, set: (v) => (S.shots.aspect = v), opts: ["16:9", "9:16"] },
-  s_duration: { get: () => S.shots.duration, set: (v) => (S.shots.duration = +v), get opts() { return durations(); } },
+  s_duration: { get: () => S.shots.duration, set: (v) => (S.shots.duration = +v), get opts() { return shotDurations(S.shots.model); } },
   s_resolution: { get: () => S.shots.resolution, set: (v) => (S.shots.resolution = v), opts: ["360p", "720p"] },
   s_quality: { get: () => S.shots.quality, set: (v) => (S.shots.quality = v), opts: ["original", "upscaled"], labels: { original: "720p", upscaled: "1080p" } },
   s_variants: { get: () => S.shots.variants, set: (v) => (S.shots.variants = +v), opts: [1, 2, 3, 4] },
@@ -503,12 +503,19 @@ const SEGS = {
   cap_letters: { get: () => capLetters(S.captions.style), set: (v) => { (S.captions.letters ??= {})[S.captions.style] = v; capPreviewSoon(); }, opts: ["as_said", "capitals", "lowercase"], labels: { as_said: "Normal", capitals: "CAPS", lowercase: "lower" } },
   n_engine: { get: () => S.narrate.engine, set: (v) => (S.narrate.engine = v), opts: ["kokoro", "gemini"], labels: { kokoro: "Kokoro", gemini: "Google AI Studio" } },
 };
+function shotDurations(model) {
+  if (model === "Omni 1.2 Flash") return Array.from({ length: 13 }, (_, i) => i + 3);
+  if (model.startsWith("Omni")) return [4, 6, 8, 10];
+  return [8];
+}
 function renderSegs() {
   for (const [key, cfg] of Object.entries(SEGS)) {
     const host = $(`[data-seg="${key}"]`); if (!host) continue;
     const omni = S.shots.model.startsWith("Omni");
     const off = (key === "s_duration" || key === "s_resolution") && !omni;
-    host.innerHTML = cfg.opts.map((o) => `<button type="button" data-v="${o}" class="${String(cfg.get()) === String(o) ? "on" : ""}" ${off ? "disabled" : ""}>${cfg.labels?.[o] ?? o}</button>`).join("");
+    const options = cfg.opts;
+    host.classList.toggle("long-duration", key === "s_duration" && options.length > 10);
+    host.innerHTML = options.map((o) => `<button type="button" data-v="${o}" class="${String(cfg.get()) === String(o) ? "on" : ""}" ${off ? "disabled" : ""}>${cfg.labels?.[o] ?? o}</button>`).join("");
   }
 }
 document.addEventListener("click", (e) => {
@@ -1204,7 +1211,7 @@ function renderAll() {
 $("#s_model").addEventListener("change", (e) => {
   S.shots.model = e.target.value;
   // Omni 1.1 has no 12 or 15 s: move to the nearest length the new model offers.
-  const opts = durations();
+  const opts = shotDurations(S.shots.model);
   if (!opts.includes(S.shots.duration)) S.shots.duration = opts.reduce((a, b) => (Math.abs(b - S.shots.duration) < Math.abs(a - S.shots.duration) ? b : a));
   save(); renderAll();
 });

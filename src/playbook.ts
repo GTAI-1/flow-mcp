@@ -10,7 +10,7 @@ export const PLAYBOOK = {
     "No call blocks for more than about 45 s. A reply with still_working and a task_id means Flow is still busy with it: pass the task_id to flow_wait, and never repeat the call.",
   ],
   models: {
-    "Omni 1.2 Flash": "Flow's default video model since 2026-11-21: better character and scene consistency, fewer jump cuts. Any length from 3 to 15 s. 720p costs 3 credits a second up to 10 s, then 6 a second (4 s = 12, 8 s = 24, 10 s = 30, 15 s = 60); 360p costs a third of that (10 s = 10, 15 s = 20). Size each clip to its words: past 10 s every second costs double. A 10 s clip is above the default max_credits of 25, so raise it (with the user's OK) or use 360p for drafts.",
+    "Omni 1.2 Flash": "Flow's default video model since 2026-11-21: better character and scene consistency, fewer jump cuts. Lengths 3-10 s are available to all users; 11-15 s requires Google AI Plus, Pro or Ultra. 720p costs 3 credits a second up to 10 s, then 6 a second (4 s = 12, 8 s = 24, 10 s = 30, 15 s = 60); 360p costs a third of that (10 s = 10, 15 s = 20). Size each clip to its words: past 10 s every second costs double. A 10 s clip is above the default max_credits of 25, so raise it (with the user's OK) or use 360p for drafts. Flow's live quote is authoritative.",
     "Omni 1.1 Flash": "Leaves Flow on Dec 5. 4/6/8/10 s; 720p 7/10/12/15 credits, 360p 4/5/6/7.",
     "Veo 3.1 - Lite": "10 credits, fixed 8s.",
     "Veo 3.1 - Fast": "Leaves Flow on Dec 5. 20 credits, fixed 8s.",
