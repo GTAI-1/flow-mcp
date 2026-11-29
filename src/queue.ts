@@ -2,9 +2,26 @@ import { randomUUID } from "node:crypto";
 
 export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
+export type MusicFormat = "mp3" | "wav" | "m4a" | "video" | "stems";
+
+export interface MusicParams {
+  sound: string;
+  lyrics?: string;
+  instrumental?: boolean;
+  title?: string;
+  model?: string;
+  bpm?: number;
+  length?: number;
+  seed?: number;
+  cover_image?: string;
+  audio_reference?: string;
+  mode?: "compose" | "chat";
+  download_format?: MusicFormat;
+}
+
 export interface SceneParams {
   prompt: string;
-  type: "video" | "image";
+  type: "video" | "image" | "music";
   max_credits: number;
   duration?: number;
   resolution?: "360p" | "720p";
@@ -31,6 +48,7 @@ export interface SceneParams {
   continue_from?: string;
   attach?: string[];
   continue_mode?: "exact" | "likeness";
+  music?: MusicParams;
   retries?: number;
   download_quality?: "original" | "upscaled";
   output_dir: string;

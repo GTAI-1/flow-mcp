@@ -575,7 +575,7 @@ let downloadsReady = false;
 
 // Playwright keeps a download in a per-connection temp file it can delete from under us; pointing Chrome itself at a
 // directory we own makes the bytes ours the moment they land.
-async function useOwnDownloadDir(page: Page): Promise<void> {
+export async function useOwnDownloadDir(page: Page): Promise<void> {
   // Setting this once per process was not enough: another CDP client attaching resets it browser-wide, and Chrome
   // quietly goes back to ~/Downloads. Every file we "could not download" tonight was sitting there the whole time,
   // so this is re-asserted before every single download rather than cached behind a flag.
@@ -589,20 +589,22 @@ async function useOwnDownloadDir(page: Page): Promise<void> {
 const SYSTEM_DOWNLOADS = join(homedir(), "Downloads");
 
 // Everything already sitting in either folder, so a new arrival can be told apart from what was there before.
-function downloadsNow(): Set<string> {
+export function downloadsNow(): Set<string> {
   const seen = new Set<string>();
   for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS]) if (existsSync(dir)) for (const f of readdirSync(dir)) seen.add(`${dir}/${f}`);
   return seen;
 }
 
 // Waits for a file to finish arriving in our download directory and returns it.
-async function waitForDownloadedFile(page: Page, before: Set<string>, timeoutMs: number): Promise<string> {
+export async function waitForDownloadedFile(page: Page, before: Set<string>, timeoutMs: number, signal?: AbortSignal): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   let stable: { path: string; size: number } | undefined;
   while (Date.now() < deadline) {
+    if (signal?.aborted) throw new Error("Download wait cancelled.");
     // Every quarter second: an image is there in well under a second, and a size that held still across two checks
     // still proves Chrome has finished writing it.
     await pause(page, 250);
+    if (signal?.aborted) throw new Error("Download wait cancelled.");
     // Both places: ours, and Chrome's own folder for when the override has been reset behind our back.
     const candidates: string[] = [];
     for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS]) {
@@ -637,7 +639,7 @@ async function hoverTile(page: Page, tile: Locator, settleMs = 900): Promise<voi
 // Chrome's "allowAndName" writes each download under a bare id with NO extension, so there is nothing to copy from
 // the filename and everything was landing as .mp4 - including stills, which arrived as clip-01.mp4. Read the first
 // bytes instead and name the file after what it actually is.
-function extensionOf(file: string): string {
+export function extensionOf(file: string): string {
   const head = Buffer.alloc(12);
   const fd = openSync(file, "r");
   try {
@@ -648,7 +650,13 @@ function extensionOf(file: string): string {
   if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return ".jpeg";
   if (head[0] === 0x89 && head.subarray(1, 4).toString("latin1") === "PNG") return ".png";
   if (head.subarray(0, 4).toString("latin1") === "RIFF" && head.subarray(8, 12).toString("latin1") === "WEBP") return ".webp";
-  if (head.subarray(4, 8).toString("latin1") === "ftyp") return ".mp4";
+  if (head.subarray(0, 4).toString("latin1") === "RIFF" && head.subarray(8, 12).toString("latin1") === "WAVE") return ".wav";
+  if (head.subarray(4, 8).toString("latin1") === "ftyp") {
+    return head.subarray(8, 12).toString("latin1").startsWith("M4A") ? ".m4a" : ".mp4";
+  }
+  if (head.subarray(0, 3).toString("latin1") === "ID3" || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) return ".mp3";
+  if (head.subarray(0, 4).toString("latin1") === "fLaC") return ".flac";
+  if (head.subarray(0, 4).toString("latin1") === "OggS") return ".ogg";
   if (head.subarray(0, 4).toString("latin1") === "GIF8") return ".gif";
   // Flow hands back a ZIP when one tile holds several takes (a generation made at x2-x4): the takes come bundled.
   if (head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04) return ".zip";
@@ -658,7 +666,7 @@ function extensionOf(file: string): string {
 
 // Unpacks a multi-take ZIP into <stem>.mp4, <stem>-v2.mp4, ... - the same names a multi-variant generation gets - so
 // every take is usable instead of one unplayable archive. The ZIP is kept beside them, renamed, in case it is wanted.
-function unpackTakes(zip: string, targetStem: string): string[] {
+export function unpackTakes(zip: string, targetStem: string): string[] {
   const work = mkdtempSync(join(tmpdir(), "flow-takes-"));
   const takes = extractZip(zip, work).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const out: string[] = [];

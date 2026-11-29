@@ -342,4 +342,61 @@ server.registerTool(
   (args) => reply(patient("flow_presenter", core.presenter(args))),
 );
 
+server.registerTool(
+  "flow_music_status",
+  {
+    title: "Flow Music status",
+    description:
+      "Check the Google Flow Music (flowmusic.app) Chrome session (signed in, username, tier, credits remaining, active model) and music generation queue.",
+    inputSchema: shapes.music_status,
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_music_status", core.music_status(args))),
+);
+
+server.registerTool(
+  "flow_music_generate",
+  {
+    title: "Generate music in Google Flow Music",
+    description:
+      "Queue one or more tracks on Google Flow Music (flowmusic.app, Lyria 3.5 / Lyria 3 Pro) via Compose mode (sound description, optional lyrics or instrumental toggle, BPM, length, seed, title, cover image) or Producer Chat mode (with optional audio_reference). Returns job ids immediately; use flow_wait for downloaded audio/video files (mp3/wav/m4a/video/stems).",
+    inputSchema: shapes.music_generate,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(core.music_generate(args)),
+);
+
+server.registerTool(
+  "flow_music_songs",
+  {
+    title: "List Flow Music songs",
+    description: "List songs from Google Flow Music ('my-songs', 'favorites', 'profile', 'featured', or current 'session').",
+    inputSchema: shapes.music_songs,
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_music_songs", core.music_songs(args))),
+);
+
+server.registerTool(
+  "flow_music_song",
+  {
+    title: "Get Flow Music song details",
+    description: "Read a Flow Music song's full metadata, sound description, lyrics, and URL by title, UUID, or flowmusic.app/song/<uuid> link.",
+    inputSchema: shapes.music_song,
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_music_song", core.music_song(args))),
+);
+
+server.registerTool(
+  "flow_music_download",
+  {
+    title: "Download a Flow Music song",
+    description: "Download an existing song from Google Flow Music as MP3, WAV, M4A, video, or stems without regenerating it.",
+    inputSchema: shapes.music_download,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_music_download", core.music_download(args))),
+);
+
 await server.connect(new StdioServerTransport());

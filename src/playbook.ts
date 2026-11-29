@@ -54,4 +54,9 @@ export const PLAYBOOK = {
     "first_frame + last_frame makes Flow animate between two stills; generate both stills as free images first for controlled transitions.",
     "reference_images (max 3) keep a product or person consistent without fixing the first frame.",
   ],
+  music: [
+    "Call flow_music_status first to verify flowmusic.app is signed in and check credits.",
+    "Use flow_music_generate (Compose mode by default, Lyria 3.5 flagship or Lyria 3 Pro) with sound description, optional lyrics/instrumental, BPM, length, seed, and download_format (mp3/wav/m4a/video/stems).",
+    "Downloaded music paths can be passed straight into flow_assemble's `music` field (with `duck_music: true` when paired with voiceover).",
+  ],
 };

@@ -208,6 +208,11 @@ agree on what is running. That API listens on 127.0.0.1 only and needs a per-run
 | `flow_captions` | Burn spoken-word captions into any video, landscape or vertical, in one of five styles, at any height and size, in normal, capital or lowercase letters, in about 100 languages; returns the transcript so a misheard word can be fixed and the call repeated (local whisper.cpp, Chrome and FFmpeg, no credits) |
 | `flow_transcribe` | Hear the words in any video or audio on your computer, with each word's start and end time (local whisper.cpp, free) |
 | `flow_assemble` | Join clips into one MP4 (a project's clips, or any you list, in order) with optional music and voiceover, and separate volume for the clips' own sound. A voiceover can also be built line by line (`voice_lines`), each line cut from a take and placed at its own moment, for narration timed to on-screen titles (local FFmpeg, no credits) |
+| `flow_music_status` | Check the Google Flow Music (`flowmusic.app`) Chrome session (signed in, username, tier, credits left, active model) and music generation queue |
+| `flow_music_generate` | Queue one or more music tracks on Google Flow Music (`Lyria 3.5` / `Lyria 3 Pro`) via Compose mode (sound description, lyrics or instrumental toggle, BPM, length, seed, title, cover image) or Producer Chat mode (with optional `audio_reference`), and download as `mp3`, `wav`, `m4a`, `video` or `stems`; use `flow_wait` for results |
+| `flow_music_songs` | List songs from Google Flow Music (`my-songs`, `favorites`, `profile`, `featured` or current `session`) |
+| `flow_music_song` | Read a Flow Music song's metadata, sound prompt, lyrics and URL by title, UUID or song link |
+| `flow_music_download` | Download an existing Flow Music song as `mp3`, `wav`, `m4a`, `video` or `stems` without regenerating it |
 
 **Continuity between shots:** `chain_previous` (this clip starts on the last frame of the previous
 one), `first_frame` + `last_frame` (animate between two stills you chose), `reference_images` (keep a

@@ -9,6 +9,7 @@ import { extractFirstFrame, extractFrameAt, extractLastFrame } from "./chain.js"
 import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { presenter } from "./presenter.js";
 import { characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runGeneration } from "./flow.js";
+import { downloadMusicSong, getMusicSong, getMusicState, listMusicSongs, runMusicGeneration } from "./music.js";
 import { JobQueue, type Job } from "./queue.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
@@ -412,6 +413,45 @@ export const shapes = {
     voice: z.string().optional().describe("Flow voice name, e.g. 'Charon' (male, informative) or 'Aoede' (female, breezy)."),
   },
   techniques: { category: z.enum(["camera", "product", "transition", "image"]).optional() },
+  music_status: {
+    detailed: z.boolean().default(true).describe("false skips opening Flow Music's Settings and model menus to read credits and active model."),
+  },
+  music_generate: {
+    project: z.string().min(1).describe("Folder name under the output root for downloaded audio/video files (e.g. 'ThemeSong'). Can be passed directly to flow_assemble's `music`."),
+    tracks: z
+      .array(
+        z.object({
+          sound: z.string().min(1).max(3000).describe("Sound, genre, mood, instruments, vocal style, and production description (or chat prompt when mode='chat')."),
+          lyrics: z.string().max(5000).optional().describe("Song lyrics (with optional section tags like [Verse], [Chorus]). Ignored when instrumental=true."),
+          instrumental: z.boolean().optional().describe("true for pure instrumental (no vocals)."),
+          title: z.string().max(100).optional().describe("Optional track title."),
+          model: z.string().optional().describe("Flow Music model, e.g. 'Lyria 3.5' (default) or 'Lyria 3 Pro'."),
+          bpm: z.number().int().min(30).max(300).optional().describe("Tempo in BPM (Compose mode)."),
+          length: z.number().min(5).max(600).optional().describe("Target track length in seconds (Compose mode)."),
+          seed: z.number().int().min(0).optional().describe("Deterministic seed (Compose mode)."),
+          cover_image: z.string().min(1).optional().describe("Absolute path to a cover/reference image."),
+          audio_reference: z.string().min(1).optional().describe("Absolute path to a reference audio file (switches automatically to Producer Chat mode)."),
+          mode: z.enum(["compose", "chat"]).default("compose").describe("'compose' uses the structured Compose panel (default); 'chat' sends instructions to the Producer chat agent."),
+          download_format: z.enum(["mp3", "wav", "m4a", "video", "stems"]).default("mp3").describe("Format to download once generated."),
+          retries: z.number().int().min(0).max(2).default(0),
+        }),
+      )
+      .min(1)
+      .max(20),
+  },
+  music_songs: {
+    source: z.enum(["my-songs", "favorites", "profile", "featured", "session"]).default("my-songs").describe("Where to list songs from."),
+    limit: z.number().int().min(1).max(100).default(30),
+  },
+  music_song: {
+    song: z.string().min(1).describe("Song title, UUID, or flowmusic.app/song/<uuid> URL."),
+  },
+  music_download: {
+    project: z.string().min(1).describe("Local folder name under the output root."),
+    song: z.string().min(1).describe("Song title (exact/prefix/substring match), UUID, or flowmusic.app/song/<uuid> URL."),
+    format: z.enum(["mp3", "wav", "m4a", "video", "stems"]).default("mp3"),
+    filename: z.string().min(1).max(100).optional().describe("Optional output filename stem (without extension)."),
+  },
 };
 
 type Args<K extends keyof typeof shapes> = z.infer<z.ZodObject<(typeof shapes)[K]>>;
@@ -460,6 +500,11 @@ export interface Core {
   captions(a: Args<"captions">): Promise<unknown>;
   presenter(a: Args<"presenter">): Promise<unknown>;
   caption_setup(): Promise<unknown>;
+  music_status(a: Args<"music_status">): Promise<unknown>;
+  music_generate(a: Args<"music_generate">): Promise<unknown>;
+  music_songs(a: Args<"music_songs">): Promise<unknown>;
+  music_song(a: Args<"music_song">): Promise<unknown>;
+  music_download(a: Args<"music_download">): Promise<unknown>;
 }
 
 // Flow's own voices: still offered when giving a character a voice, but narration no longer goes through Flow.
@@ -508,8 +553,13 @@ export class LocalCore implements Core {
     if (job.params.continue_from) return runContinue(job);
     if (job.params.agent_scenes) return runAgentBatch(job);
     if (job.params.edit_asset) return runEdit(job);
+    if (job.params.music) return runMusicGeneration(job);
     return runGeneration(job);
   });
+
+  listJobs() {
+    return this.queue.list().map(jobView);
+  }
 
   async status({ detailed }: Args<"status">) {
     const flow = await getFlowState(detailed && !this.queue.busy);
@@ -815,6 +865,68 @@ export class LocalCore implements Core {
 
   async techniques({ category }: Args<"techniques">) {
     return TECHNIQUES.filter((t) => !category || t.category === category);
+  }
+
+  async music_status({ detailed }: Args<"music_status">) {
+    const music = await getMusicState(detailed && !this.queue.busy);
+    return {
+      flow_music: music,
+      pacing: this.queue.pausedReason,
+      output_root: OUTPUT_ROOT,
+      music_jobs: this.queue.list().filter((j) => j.params.type === "music").map(jobView),
+    };
+  }
+
+  async music_generate({ project, tracks }: Args<"music_generate">) {
+    const output_dir = projectDir(project);
+    const jobs: Job[] = [];
+    for (const track of tracks) {
+      const file_stem = this.nextStem(output_dir, "track");
+      jobs.push(
+        this.queue.add({
+          prompt: track.sound,
+          type: "music",
+          max_credits: 0,
+          retries: track.retries,
+          music: {
+            sound: track.sound,
+            lyrics: track.lyrics,
+            instrumental: track.instrumental,
+            title: track.title,
+            model: track.model,
+            bpm: track.bpm,
+            length: track.length,
+            seed: track.seed,
+            cover_image: track.cover_image,
+            audio_reference: track.audio_reference,
+            mode: track.mode,
+            download_format: track.download_format,
+          },
+          output_dir,
+          file_stem,
+        }),
+      );
+    }
+    return { output_dir, jobs: jobs.map(jobView) };
+  }
+
+  async music_songs({ source, limit }: Args<"music_songs">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    const songs = await listMusicSongs(source, limit);
+    return { source, count: songs.length, songs };
+  }
+
+  async music_song({ song }: Args<"music_song">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    return getMusicSong(song);
+  }
+
+  async music_download({ project, song, format, filename }: Args<"music_download">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    const dir = projectDir(project);
+    mkdirSync(dir, { recursive: true });
+    const stem = filename ? filename.replace(/[^\w.-]+/g, "_") : this.nextStem(dir, "track");
+    return downloadMusicSong(song, join(dir, stem), format);
   }
 }
 
