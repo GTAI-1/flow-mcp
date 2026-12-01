@@ -123,8 +123,8 @@ server.registerTool(
 server.registerTool(
   "flow_cancel",
   {
-    title: "Cancel a queued Flow job",
-    description: "Cancel a job that has not started yet. A running generation cannot be cancelled.",
+    title: "Cancel a Flow job",
+    description: "Cancel a job. A queued job is simply dropped. For one that is already running, Flow offers no way to stop a generation once it has started, so this only stops waiting for it: nothing is downloaded, and Flow may still finish it in the project (and charge credits if it is a video). Check flow_assets before generating again.",
     inputSchema: shapes.cancel,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
   },
@@ -146,11 +146,81 @@ server.registerTool(
   "flow_assets",
   {
     title: "List project media",
-    description: "List the images and videos in the open Flow project (title and kind). Titles can be used as 'asset:<title>' in flow_generate or with flow_download.",
+    description:
+      "List the images and videos in the open Flow project: title, kind and folder (Flow's folders are collections, and items inside them are NOT in 'All media', so every folder is read too). Titles can be used as 'asset:<title>' in flow_generate or with flow_download. Works while a generation runs. Filters: kind, folder, text, limit. `details` adds Flow's info panel for up to 8 items (prompt, references used, creation date, model, aspect ratio; slow), `thumbnails` a small base64 JPEG per item.",
     inputSchema: shapes.assets,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   (args) => reply(patient("flow_assets", core.assets(args))),
+);
+
+server.registerTool(
+  "flow_upload",
+  {
+    title: "Upload a picture to the Flow project",
+    description:
+      "Put a PNG, JPEG or WebP in the open Flow project under a title you choose, then use it as 'asset:<title>' in flow_generate. Give `path` (a file on this computer) or `data_base64`. The bytes go in untouched and the result carries their sha256; the title must be free (nothing is overwritten). Flow re-encodes what it stores, so flow_download hands back the exact file you uploaded. Free.",
+    inputSchema: shapes.upload,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_upload", core.upload(args))),
+);
+
+server.registerTool(
+  "flow_rename",
+  {
+    title: "Rename an item in the Flow project",
+    description: "Rename an image or video by its exact title. Refuses if the new title is taken or the old one is ambiguous. Free.",
+    inputSchema: shapes.rename,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_rename", core.rename(args))),
+);
+
+server.registerTool(
+  "flow_create_folder",
+  {
+    title: "Create a folder in the Flow project",
+    description: "Create a folder. Flow calls its folders collections. Creating one that exists changes nothing. Free.",
+    inputSchema: shapes.create_folder,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_create_folder", core.create_folder(args))),
+);
+
+server.registerTool(
+  "flow_list_folders",
+  {
+    title: "List the folders in the Flow project",
+    description: "List the project's folders (collections) with how many images, videos and scenes each holds. Works while a generation runs.",
+    inputSchema: shapes.list_folders,
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  () => reply(patient("flow_list_folders", core.list_folders())),
+);
+
+server.registerTool(
+  "flow_move",
+  {
+    title: "Move items to a folder",
+    description:
+      "Move items, by exact title, into a folder (it must exist: flow_create_folder), or out of their folder with an empty folder name. Flow has no menu for this, so the items are selected and dragged onto the folder; each move is checked afterwards and reported as moved, unchanged or failed. Free.",
+    inputSchema: shapes.move,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_move", core.move(args))),
+);
+
+server.registerTool(
+  "flow_delete",
+  {
+    title: "Move items to Flow's Trash",
+    description:
+      "Move items, by exact title, to Flow's Trash, where Flow keeps them with Restore: nothing is deleted permanently. dry_run is true by default and only lists what would go; show that list to the user and call again with dry_run false once they agree, because Flow asks no confirmation of its own.",
+    inputSchema: shapes.delete_assets,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_delete", core.delete_assets(args))),
 );
 
 server.registerTool(

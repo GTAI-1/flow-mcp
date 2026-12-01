@@ -49,6 +49,10 @@ export interface Job {
   error?: string;
   // Scene numbers a batch still could not make after all its own retries; flow_retry redoes just these.
   failed_scenes?: number[];
+  // Set by cancel() on a job that is already running. Flow has no way to stop a generation once it has started (its
+  // progress tile offers only "Reuse prompt"), so the driver stops WAITING for it at its next check instead: nothing is
+  // downloaded or renamed, and whatever Flow finishes stays in the project.
+  cancelRequested?: boolean;
   createdAt: string;
   finishedAt?: string;
 }
@@ -100,6 +104,7 @@ export class JobQueue {
     if (job && (job.status === "failed" || job.status === "cancelled")) {
       job.status = "queued";
       job.error = undefined;
+      job.cancelRequested = false;
       job.finishedAt = undefined;
       void this.work();
     }
@@ -111,6 +116,9 @@ export class JobQueue {
     if (job && job.status === "queued") {
       job.status = "cancelled";
       job.finishedAt = new Date().toISOString();
+    } else if (job && job.status === "running") {
+      job.cancelRequested = true;
+      job.progress = "stopping";
     }
     return job;
   }
@@ -140,6 +148,16 @@ export class JobQueue {
           job.error = undefined;
         } catch (err) {
           job.error = err instanceof Error ? err.message : String(err);
+          if (job.cancelRequested) {
+            // The driver stopped because it was told to, not because something broke.
+            job.status = "cancelled";
+            job.error = undefined;
+            job.progress = undefined;
+            job.note = [job.note, "Stopped waiting. Flow cannot stop a generation that has already started, so it may still finish in the project (and cost credits if it is a video): check flow_assets before generating again."].filter(Boolean).join(" · ");
+            job.finishedAt = new Date().toISOString();
+            this.lastFinished = Date.now();
+            continue;
+          }
           // Failed tiles are already retried inside Flow (its own Retry button); only an agent that produced nothing
           // is re-queued here. Timeouts are never retried automatically: they may still have spent credits.
           const retryable = /agent finished without creating/i.test(job.error);

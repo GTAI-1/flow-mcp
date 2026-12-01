@@ -1,8 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import { HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
+import { EXT_OF, imageInfo } from "./image-info.js";
 import type { Job } from "./queue.js";
 import { extractZip } from "./platform.js";
 
@@ -278,6 +280,7 @@ async function waitForNewMedia(page: Page, before: string[], count: number, time
   let seen = "";
   while (Date.now() < deadline) {
     await pause(page, 2000);
+    if (job?.cancelRequested) throw new Error("Stopped by flow_cancel while waiting for Flow.");
     const fresh = await freshMedia(page, before, kind);
     // New tiles are listed first, so anything beyond the requested count is not ours.
     if (fresh.length >= count) {
@@ -688,7 +691,10 @@ const collectionEntry = (page: Page, name: string) =>
 
 async function ensureCollection(page: Page, name: string): Promise<Locator> {
   const entry = collectionEntry(page, name);
-  if (await entry.isVisible().catch(() => false)) return entry;
+  // Wait a moment for it before deciding the Library section is folded: right after the section was opened (by the
+  // listing) the entry is still sliding in, and pressing "Toggle library" then folds it away again - the click on the
+  // collection then timed out, in every call of a whole test run (2026-12-01).
+  if (await entry.waitFor({ state: "visible", timeout: 2500 }).then(() => true, () => false)) return entry;
   if (await entry.count().catch(() => 0)) {
     // It exists but the Library section is folded away.
     await page.getByRole("button", { name: "Toggle library" }).click({ timeout: 4000 }).catch(() => {});
@@ -699,7 +705,7 @@ async function ensureCollection(page: Page, name: string): Promise<Locator> {
   const create = page.getByRole("button", { name: "Create collection" });
   if (!(await create.isVisible().catch(() => false)))
     throw new CollectionError('Flow\'s left-hand menu shows no "Create collection" button, so the images could not be gathered into one download.');
-  await create.click({ timeout: 5000 });
+  await create.click({ timeout: 15_000, noWaitAfter: true });
   const box = page.getByRole("textbox", { name: "Rename item" }).first();
   await box.waitFor({ state: "visible", timeout: 8000 }).catch(() => {
     throw new CollectionError("Flow made a collection but offered no name box for it.");
@@ -803,9 +809,12 @@ async function idsInView(page: Page): Promise<Set<string>> {
 async function openCollection(page: Page, name: string): Promise<void> {
   await ensureProjectGrid(page);
   const entry = await ensureCollection(page, name);
-  await entry.click({ timeout: 5000 });
+  // Opening a collection is an in-app navigation that can take several seconds on a big project, and by default the
+  // click waits for it: a 5 s limit failed the click after it had been performed ("performing click action", then
+  // timeout). Do not wait for the navigation here - the URL is checked just below.
+  await entry.click({ timeout: 20_000, noWaitAfter: true });
   await leaveSideMenu(page);
-  await page.waitForURL(/\/collection\//, { timeout: 15_000 }).catch(() => {
+  await page.waitForURL(/\/collection\//, { timeout: 30_000 }).catch(() => {
     throw new CollectionError(`Flow did not open the collection "${name}".`);
   });
   await pause(page, 2500);
@@ -1179,6 +1188,8 @@ export async function runGeneration(job: Job): Promise<string[]> {
   if (!(await start.isEnabled())) throw new Error("Flow's Start generation button is disabled; the prompt or inputs were not accepted.");
   await scrollToTop(page);
   const before = await mediaIds(page);
+  // A cancel that arrives while the composer is still being filled stops here, before anything is started or charged.
+  if (job.cancelRequested) throw new Error("Stopped by flow_cancel before the generation started. Nothing was generated.");
   await start.click();
 
   const variants = s.variants ?? 1;
@@ -1211,16 +1222,45 @@ export interface FlowAsset {
   name: string;
   kind: "image" | "video" | "scene";
   id?: string;
+  // Where it sits: "" for the project's main grid ("All media"), otherwise the collection's name (Flow's folders).
+  folder?: string;
+  // The start of the signed thumbnail address. Stable for one picture, so a reference chip can be matched to its asset.
+  thumb?: string;
+  // A small JPEG of the tile, base64, only when asked for.
+  preview?: string;
 }
 
-// Walks the virtualised grid from the top and collects every tile it passes. Recycled tiles sometimes have no
-// media id yet, so entries are keyed by title and the id is filled in from whichever pass saw it.
-async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): Promise<FlowAsset[]> {
-  await dismissOverlays(page);
-  await showAllMedia(page);
-  await pause(page, 600);
+export interface FlowFolder {
+  name: string;
+  images: number;
+  videos: number;
+  scenes: number;
+  total: number;
+}
+
+// A collection tile reads "<name> image 26 videocam 16": a count per kind of media, with the icon names as labels.
+function folderFromTile(name: string, text: string): FlowFolder {
+  const count = (icon: string) => Number(text.match(new RegExp(`${icon}\\s+(\\d+)`))?.[1] ?? 0);
+  const images = count("image");
+  const videos = count("videocam");
+  const scenes = count("movie");
+  return { name, images, videos, scenes, total: images + videos + scenes };
+}
+
+interface ScanOptions {
+  stopAt?: (assets: FlowAsset[]) => boolean;
+  // Take a small picture of the tiles this accepts while they are on screen, up to `cap` of them.
+  preview?: { want: (a: FlowAsset) => boolean; cap: number };
+}
+
+// Walks the virtualised grid of the view that is open RIGHT NOW (the main grid or a collection) from the top and
+// collects every tile it passes, plus the collections shown in it. Recycled tiles sometimes have no media id yet, so
+// entries are keyed by title and the id is filled in from whichever pass saw it.
+async function scanView(page: Page, options: ScanOptions = {}): Promise<{ assets: FlowAsset[]; folders: FlowFolder[] }> {
   await scrollToTop(page);
   const seen = new Map<string, FlowAsset>();
+  const folders = new Map<string, FlowFolder>();
+  let previews = 0;
   for (let step = 0; step < 200; step++) {
     const batch = await page.evaluate(
       (js) =>
@@ -1233,16 +1273,35 @@ async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): 
           // A collection sits in the grid as a tile of its own (2026-11-07). It is not media, and its thumbnail
           // changes whenever something is added, so it would pass for a brand-new image.
           collection: !!t.querySelector("flow-collection-tile"),
+          text: ((t as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim(),
+          thumb: (t.querySelector('img[src*="/asb/"]')?.getAttribute("src") ?? "").split("/asb/")[1]?.slice(0, 60),
         })),
       TILE_ID_JS,
     );
     for (const a of batch) {
-      if (!a.name || a.collection) continue;
+      if (!a.name) continue;
+      if (a.collection) {
+        if (!folders.has(a.name)) folders.set(a.name, folderFromTile(a.name, a.text));
+        continue;
+      }
       const known = seen.get(a.name);
-      if (!known) seen.set(a.name, a);
-      else if (!known.id && a.id) known.id = a.id;
+      if (!known) {
+        const asset: FlowAsset = { name: a.name, kind: a.kind, id: a.id, thumb: a.thumb || undefined };
+        seen.set(a.name, asset);
+        if (options.preview && previews < options.preview.cap && options.preview.want(asset)) {
+          const tile = page.locator(`flow-grid-tile-container[aria-label="${a.name.replace(/"/g, '\\"')}"]`).first();
+          const shot = await tile.screenshot({ type: "jpeg", quality: 55, timeout: 4000 }).catch(() => undefined);
+          if (shot) {
+            asset.preview = shot.toString("base64");
+            previews++;
+          }
+        }
+      } else {
+        if (!known.id && a.id) known.id = a.id;
+        if (!known.thumb && a.thumb) known.thumb = a.thumb;
+      }
     }
-    if (stopAt?.([...seen.values()])) break;
+    if (options.stopAt?.([...seen.values()])) break;
     const moved = await page.evaluate(() => {
       const el = document.querySelector(".page-container");
       if (!el) return false;
@@ -1253,7 +1312,15 @@ async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): 
     if (!moved) break;
     await pause(page, 700);
   }
-  return [...seen.values()];
+  return { assets: [...seen.values()], folders: [...folders.values()] };
+}
+
+// The main grid ("All media"), from the top.
+async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): Promise<FlowAsset[]> {
+  await dismissOverlays(page);
+  await showAllMedia(page);
+  await pause(page, 600);
+  return (await scanView(page, { stopAt })).assets;
 }
 
 // Characters live in their own left-nav section. With none yet, Flow shows a template chooser instead, so only
@@ -1387,17 +1454,24 @@ export async function listAssets(): Promise<FlowAsset[]> {
   return assets;
 }
 
-// Downloads media that already exists in the project, matched by (the start of) its title.
-export async function downloadAsset(name: string, targetStem: string, quality: DownloadQuality): Promise<string[]> {
-  const state = await getFlowState();
-  if (!state.signedIn || !state.inProject) throw new Error(state.hint);
-  const page = await getFlowPage();
-  await ensureProjectGrid(page);
-  const matches = (a: FlowAsset) => a.name.toLowerCase().startsWith(name.toLowerCase());
-  const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
-  if (!found) throw new Error(`No asset whose title starts with "${name}". Use flow_assets to list titles.`);
-  if (found.kind === "scene") return downloadScene(page, found, targetStem);
-  return downloadTile(page, tileOf(page, found), targetStem, quality);
+// Downloads media that already exists in the project, matched by (the start of) its title - or, with `exact`, by the
+// whole title. It looks in the main grid first and then inside every collection (Flow's folders): items moved into a
+// collection leave "All media".
+export async function downloadAsset(name: string, targetStem: string, quality: DownloadQuality, exact = false): Promise<string[]> {
+  const page = await openProject();
+  const matches = (a: FlowAsset) => (exact ? a.name === name : a.name.toLowerCase().startsWith(name.toLowerCase()));
+  const found = await findAsset(page, matches, `${exact ? "the title" : "a title starting with"} "${name}"`);
+  const kept = originalOf(found.asset.id);
+  if (kept) {
+    // Uploaded through flow_upload: hand back the exact bytes that went in, not Flow's re-encoded copy.
+    const target = `${targetStem}${extname(kept.file)}`;
+    copyFileSync(kept.file, target);
+    if (found.folder) await reloadProject(page);
+    return [target];
+  }
+  const saved = found.asset.kind === "scene" ? await downloadScene(page, found.asset, targetStem) : await downloadTile(page, found.tile, targetStem, quality);
+  if (found.folder) await reloadProject(page);
+  return saved;
 }
 
 // Moves one item in the open project to Flow's Trash. Flow keeps it there with Restore and Delete permanently, so this
@@ -1436,25 +1510,16 @@ async function countTitled(page: Page, name: string): Promise<number> {
   return Math.max(ids.size, together);
 }
 
-export async function trashAsset(name: string): Promise<{ trashed: string }> {
-  const state = await getFlowState();
-  if (!state.signedIn || !state.inProject) throw new Error(state.hint);
-  const page = await getFlowPage();
-  await ensureProjectGrid(page);
-  const same = (await scanGrid(page)).filter((a) => a.name === name);
-  if (!same.length) throw new Error(`Nothing in the open project is called "${name}".`);
-  const copies = await countTitled(page, name);
-  if (copies > 1) throw new Error(`${copies} items are called "${name}", so it isn't clear which one to trash. Rename one in Flow first.`);
-  // Scan again, stopping on the tile so it stays mounted in the virtual grid (no scrollToTop before acting on it).
-  await scanGrid(page, (seen) => seen.some((a) => a.name === name));
-  const tile = tileOf(page, same[0]);
+export async function trashAsset(name: string): Promise<{ trashed: string; folder?: string }> {
+  const page = await openProject();
+  const { tile, folder } = await findUnique(page, name);
   await hoverTile(page, tile);
-  await tile.getByRole("button", { name: "More options" }).click();
-  await page.getByRole("menuitem", { name: "Move to trash", exact: true }).click();
+  await tile.getByRole("button", { name: "More options" }).click({ timeout: 15_000 });
+  await page.getByRole("menuitem", { name: "Move to trash", exact: true }).click({ timeout: 15_000 });
   await pause(page, 2000);
   if (await tile.count()) throw new Error(`"${name}" is still in the project - Flow did not move it to Trash.`);
-  await scrollToTop(page);
-  return { trashed: name };
+  await reloadProject(page);
+  return { trashed: name, ...(folder ? { folder } : {}) };
 }
 
 // A scene's tile menu downloads a ZIP of its loose clips, which is not what anyone wants. The whole scene comes out as
@@ -2275,4 +2340,516 @@ export async function createProject(title?: string): Promise<{ id: string; url: 
   }
   const shown = (await name.inputValue().catch(() => "")) || title || "";
   return { id, url: `https://flow.google.com/project/${id}`, title: shown };
+}
+
+// =====================================================================================================================
+// LIBRARY (2026-12-01): upload, rename, folders, move, details, delete. Everything below was mapped on the live project
+// page before it was written:
+//  - an image tile's menu: Favorite, Reuse prompt, Animate, Add to prompt, Download, Copy, Rename, Share, Set project
+//    cover, Flag output, Move to trash. A collection tile's menu: Favorite, Download collection, Rename, "Move all
+//    contents to trash" (never used here). There is NO "move to folder" item: items enter a collection by being dragged.
+//  - inside a collection an item's menu also offers "Move out of collection" - the way back to All media.
+//  - Flow's folders are COLLECTIONS. A collection tile reads "<name> image 26 videocam 16", and its items LEAVE All
+//    media, so every listing has to walk the collections as well as the main grid.
+//  - the left menu's list `Collections` (hidden until "Toggle library" is pressed) holds one button per collection, with
+//    data-item-id = the collection's id, and can nest (data-depth).
+//  - a tile still generating offers only "Reuse prompt": there is no way to stop a running generation from the page.
+//  - the detail view (/edit/<id>) has "Show asset info" -> <flow-info-panel>: the prompt, the reference chips, "Created
+//    <date>", the model and the aspect ratio. It shows no pixel size.
+// =====================================================================================================================
+
+const projectRoot = (url: string) => url.match(/^https:\/\/[^/]+\/project\/[0-9a-f-]{36}/)?.[0];
+
+// A full page load. Flow keeps what it already fetched for a collection in memory, so right after a move or a rename the
+// views can show the OLD contents (seen 2026-12-01: an item moved back out of a folder still listed inside it). Every
+// read that follows a change starts from a fresh load.
+async function reloadProject(page: Page): Promise<void> {
+  const root = projectRoot(page.url());
+  if (!root) throw new Error(`The Flow tab is not on a project page (${page.url()}).`);
+  await dismissOverlays(page);
+  await page.goto(inEnglish(root), { waitUntil: "domcontentloaded" });
+  await pause(page, 2500);
+  await showAllMedia(page, true);
+  await pause(page, 800);
+  await scrollToTop(page);
+}
+
+// Flow re-encodes what it is given: a 9 KB PNG came back from "Download" as an 18 KB JPEG with another hash (measured
+// 2026-12-01). So the exact bytes of every picture uploaded through flow_upload are also kept here, by the media id Flow
+// gave it, and handed back as the "original" - the one thing Flow's own download cannot do.
+const ORIGINALS_DIR = join(HOME_DIR, "originals");
+const ORIGINALS_INDEX = join(ORIGINALS_DIR, "index.json");
+interface StoredOriginal {
+  file: string;
+  sha256: string;
+  mime: string;
+  width: number;
+  height: number;
+  bytes: number;
+  title: string;
+}
+const readOriginals = (): Record<string, StoredOriginal> => (existsSync(ORIGINALS_INDEX) ? (JSON.parse(readFileSync(ORIGINALS_INDEX, "utf8")) as Record<string, StoredOriginal>) : {});
+function keepOriginal(id: string, data: Buffer, info: ReturnType<typeof imageInfo>, title: string): void {
+  mkdirSync(ORIGINALS_DIR, { recursive: true });
+  const file = join(ORIGINALS_DIR, `${id}${EXT_OF[info.kind]}`);
+  writeFileSync(file, data);
+  const index = readOriginals();
+  index[id] = { file, sha256: info.sha256, mime: info.mime, width: info.width, height: info.height, bytes: info.bytes, title };
+  writeFileSync(ORIGINALS_INDEX, JSON.stringify(index, null, 2));
+}
+export const isKeptOriginal = (sha256: string): boolean => Object.values(readOriginals()).some((o) => o.sha256 === sha256);
+export const originalOf = (id: string | undefined): StoredOriginal | undefined => {
+  const hit = id ? readOriginals()[id] : undefined;
+  return hit && existsSync(hit.file) ? hit : undefined;
+};
+
+async function openProject(): Promise<Page> {
+  const state = await getFlowState();
+  if (!state.signedIn || !state.inProject) throw new Error(state.hint);
+  return getFlowPage();
+}
+
+// Reads normally use the main Flow tab. While a generation is driving it, they use a second tab instead: it only looks
+// (never clicks anything that changes the project), so the generation is not disturbed, and the main tab is brought
+// back to the front afterwards.
+async function withReader<T>(busy: boolean, work: (page: Page) => Promise<T>): Promise<T> {
+  const main = await openProject();
+  if (!busy) return work(main);
+  const root = projectRoot(main.url());
+  if (!root) throw new Error(`The Flow tab is not on a project page (${main.url()}), so the library cannot be read while a generation runs.`);
+  const tab = await main.context().newPage();
+  try {
+    await tab.goto(inEnglish(root), { waitUntil: "domcontentloaded" });
+    await pause(tab, 3000);
+    return await work(tab);
+  } finally {
+    await tab.close().catch(() => {});
+    await main.bringToFront().catch(() => {});
+  }
+}
+
+interface SidebarCollection {
+  name: string;
+  id: string;
+  depth: number;
+}
+
+// The collections in the left menu. Unlike the grid, this lists an EMPTY collection too.
+async function sidebarCollections(page: Page): Promise<SidebarCollection[]> {
+  const list = page.getByRole("list", { name: "Collections" });
+  if (!(await list.count().catch(() => 0))) {
+    await page.getByRole("button", { name: "Toggle library" }).click({ timeout: 4000 }).catch(() => {});
+    await leaveSideMenu(page);
+    await list.waitFor({ state: "visible", timeout: 4000 }).catch(() => {});
+    await pause(page, 600);
+  }
+  if (!(await list.count().catch(() => 0))) return [];
+  return list.evaluate((ul) =>
+    [...ul.querySelectorAll("div[data-item-id]")].map((d) => ({
+      id: d.getAttribute("data-item-id") ?? "",
+      depth: Number(d.getAttribute("data-depth") ?? 0),
+      name: (d.querySelector("button span")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+    })),
+  );
+}
+
+interface LibrarySnapshot {
+  items: FlowAsset[];
+  folders: FlowFolder[];
+}
+
+interface SnapshotOptions {
+  // Only this folder ("" = the main grid). Default: everything.
+  folder?: string;
+  preview?: ScanOptions["preview"];
+}
+
+// Every item in the project, with the folder it sits in, and every folder with its counts.
+async function snapshot(page: Page, opts: SnapshotOptions = {}): Promise<LibrarySnapshot> {
+  await reloadProject(page);
+  const root = await scanView(page, { preview: opts.preview });
+  const items: FlowAsset[] = [];
+  if (opts.folder === undefined || opts.folder === "") items.push(...root.assets.map((a) => ({ ...a, folder: "" })));
+  const side = (await sidebarCollections(page)).filter((c) => c.name);
+  const folders = new Map<string, FlowFolder>(root.folders.map((f) => [f.name, f]));
+  for (const c of side) if (!folders.has(c.name)) folders.set(c.name, { name: c.name, images: 0, videos: 0, scenes: 0, total: 0 });
+  for (const f of folders.values()) {
+    if (opts.folder === "" || (opts.folder !== undefined && f.name !== opts.folder)) continue;
+    await openCollection(page, f.name);
+    const inside = await scanView(page, { preview: opts.preview });
+    items.push(...inside.assets.map((a) => ({ ...a, folder: f.name })));
+    // The grid tile can be missing for an empty collection, and its counts lag behind a move: trust what is inside.
+    f.images = inside.assets.filter((a) => a.kind === "image").length;
+    f.videos = inside.assets.filter((a) => a.kind === "video").length;
+    f.scenes = inside.assets.filter((a) => a.kind === "scene").length;
+    f.total = inside.assets.length;
+  }
+  if (folders.size) await ensureProjectGrid(page);
+  return { items, folders: [...folders.values()] };
+}
+
+// Finds one item by a test on its asset record: in the main grid first, then inside each collection. Returns with its
+// tile MOUNTED in whichever view holds it - act on it at once (no scrollToTop between), the grid is virtual.
+async function findAsset(page: Page, match: (a: FlowAsset) => boolean, label: string): Promise<{ asset: FlowAsset; folder: string; tile: Locator }> {
+  await ensureProjectGrid(page);
+  const stopAt = (list: FlowAsset[]) => list.some(match);
+  const root = await scanView(page, { stopAt });
+  const inRoot = root.assets.find(match);
+  if (inRoot) return { asset: inRoot, folder: "", tile: tileOf(page, inRoot) };
+  const names = new Set(root.folders.map((f) => f.name));
+  for (const c of await sidebarCollections(page)) if (c.name) names.add(c.name);
+  for (const name of names) {
+    await openCollection(page, name);
+    const inside = await scanView(page, { stopAt });
+    const hit = inside.assets.find(match);
+    if (hit) return { asset: hit, folder: name, tile: tileOf(page, hit) };
+  }
+  await ensureProjectGrid(page);
+  throw new Error(`Nothing in the open project matches ${label}. Looked in the main grid${names.size ? ` and in ${names.size} collection(s)` : ""}. Use flow_assets to list the exact titles.`);
+}
+
+// Like findAsset by exact title, but refuses when two items share it (Flow reuses titles, and acting on the wrong one of
+// two is the worst outcome). scanGrid keeps one entry per title, so duplicates are counted by countTitled.
+async function findUnique(page: Page, title: string): Promise<{ asset: FlowAsset; folder: string; tile: Locator }> {
+  const label = `"${title}"`;
+  const first = await findAsset(page, (a) => a.name === title, label);
+  const copies = await countTitled(page, title);
+  if (copies > 1) throw new Error(`${copies} items are called "${title}"${first.folder ? ` (in the folder "${first.folder}")` : ""}, so it is not clear which one is meant. Rename one of them first.`);
+  if (await first.tile.count()) return first;
+  return findAsset(page, (a) => a.name === title, label);
+}
+
+const titleLocator = (page: Page, title: string) => page.locator(`flow-grid-tile-container[aria-label="${title.replace(/"/g, '\\"')}"]`).first();
+
+// ---- listing ---------------------------------------------------------------------------------------------------------
+
+export interface AssetInfo {
+  title: string;
+  prompt?: string;
+  created?: string;
+  model?: string;
+  aspect_ratio?: string;
+  thinking_level?: string;
+  references: number;
+  // Titles of the references that could be matched to an asset in this project (by thumbnail); the rest stay unnamed.
+  reference_titles: string[];
+}
+
+export interface LibraryEntry extends FlowAsset {
+  info?: AssetInfo;
+  info_error?: string;
+}
+
+export interface LibraryQuery {
+  kind?: "image" | "video" | "scene";
+  folder?: string;
+  text?: string;
+  titles?: string[];
+  details?: boolean;
+  thumbnails?: boolean;
+  limit?: number;
+  // A generation owns the main tab: read from a second one.
+  busy?: boolean;
+}
+
+const DETAIL_CAP = 8;
+const THUMB_CAP = 24;
+
+// Opens an item's detail view, presses "Show asset info" and reads the panel. The caller returns to the grid afterwards.
+async function readInfo(page: Page, tile: Locator, title: string, known: Map<string, string>): Promise<AssetInfo> {
+  const box = await tile.boundingBox();
+  if (!box) throw new Error(`The tile "${title}" is not on screen, so its details could not be opened.`);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.4);
+  await page.waitForURL(/\/edit\//, { timeout: 15_000 }).catch(() => {
+    throw new Error(`Flow did not open "${title}" (still at ${page.url()}).`);
+  });
+  await pause(page, 2000);
+  const panel = page.locator("flow-info-panel");
+  if (!(await panel.isVisible().catch(() => false))) {
+    const button = page.getByRole("button", { name: "Show asset info" });
+    if (!(await button.isVisible().catch(() => false))) throw new Error(`The detail view of "${title}" has no "Show asset info" button (page: ${page.url()}).`);
+    await button.click({ timeout: 5000 });
+  }
+  await panel.waitFor({ state: "visible", timeout: 8000 }).catch(() => {
+    throw new Error(`"Show asset info" opened no info panel for "${title}".`);
+  });
+  const raw = await panel.evaluate((p) => ({
+    lines: ((p as HTMLElement).innerText ?? "").split("\n").map((l) => l.trim()).filter(Boolean),
+    prompt: p.querySelector("flow-expandable-prompt span")?.textContent?.trim(),
+    chips: [...p.querySelectorAll('img[alt="Ingredient image"]')].map((i) => (i.getAttribute("src") ?? "").split("/asb/")[1]?.slice(0, 60) ?? ""),
+  }));
+  const line = (re: RegExp) => raw.lines.find((l) => re.test(l));
+  const levelAt = raw.lines.findIndex((l) => /^thinking level$/i.test(l));
+  return {
+    title,
+    prompt: raw.prompt || undefined,
+    created: line(/^Created\s/)?.replace(/^Created\s+/, ""),
+    model: line(/Nano Banana|Veo|Omni|Imagen/i)?.replace(/^[^\w]+/, ""),
+    aspect_ratio: line(/^\d{1,2}:\d{1,2}$/),
+    thinking_level: levelAt >= 0 ? raw.lines[levelAt + 1] : undefined,
+    references: raw.chips.length,
+    reference_titles: raw.chips.map((c) => (c ? known.get(c) : undefined)).filter((t): t is string => Boolean(t)),
+  };
+}
+
+// The project's media with the folder each item sits in, optionally with a small picture of each and the details Flow
+// shows in its info panel (prompt, references, creation date, model, aspect ratio). Works while a generation runs.
+export async function libraryAssets(q: LibraryQuery = {}): Promise<LibraryEntry[]> {
+  const text = q.text?.toLowerCase();
+  const exact = q.titles ? new Set(q.titles) : undefined;
+  const matches = (a: FlowAsset) => (!q.kind || a.kind === q.kind) && (!text || a.name.toLowerCase().includes(text)) && (!exact || exact.has(a.name));
+  return withReader(Boolean(q.busy), async (page) => {
+    const snap = await snapshot(page, {
+      folder: q.folder,
+      preview: q.thumbnails ? { want: matches, cap: THUMB_CAP } : undefined,
+    });
+    let items: LibraryEntry[] = snap.items.filter(matches);
+    if (q.limit) items = items.slice(0, q.limit);
+    if (q.details) {
+      const known = new Map<string, string>();
+      for (const a of snap.items) if (a.thumb) known.set(a.thumb, a.name);
+      for (const entry of items.slice(0, DETAIL_CAP)) {
+        if (entry.kind === "scene") continue;
+        try {
+          const found = await findAsset(page, (a) => a.name === entry.name, `"${entry.name}"`);
+          entry.info = await readInfo(page, found.tile, entry.name, known);
+        } catch (err) {
+          entry.info = undefined;
+          entry.info_error = err instanceof Error ? err.message : String(err);
+        }
+        await ensureProjectGrid(page);
+      }
+    }
+    return items;
+  });
+}
+
+export async function listFolders(busy = false): Promise<FlowFolder[]> {
+  return withReader(busy, async (page) => (await snapshot(page)).folders);
+}
+
+// ---- upload ----------------------------------------------------------------------------------------------------------
+
+export interface UploadResult {
+  title: string;
+  id?: string;
+  mime: string;
+  width: number;
+  height: number;
+  bytes: number;
+  // Of the file exactly as it was handed over. Flow may store its own copy, so compare a download against this.
+  sha256: string;
+  note?: string;
+}
+
+// Puts a picture in the open project and names it. The bytes go in untouched: the file is copied under a staging name
+// (never edited), uploaded through the Add media menu, then renamed in Flow to `title`. Refuses a title already in use.
+export async function uploadImage(file: string, title: string): Promise<UploadResult> {
+  const page = await openProject();
+  const data = readFileSync(file);
+  const info = imageInfo(data);
+  const wanted = title.trim();
+  if (!wanted || wanted.length > 120 || /[\r\n]/.test(wanted)) throw new Error("Give the asset a name of 1 to 120 characters on a single line.");
+  const before = await snapshot(page);
+  const clash = before.items.find((a) => a.name === wanted);
+  if (clash) throw new Error(`An item called "${wanted}" already exists${clash.folder ? ` in the folder "${clash.folder}"` : ""}. Nothing was uploaded; pick another name or rename the old one.`);
+
+  const stagedName = `fm-up-${randomBytes(4).toString("hex")}${EXT_OF[info.kind]}`;
+  const dir = mkdtempSync(join(HOME_DIR, "upload-"));
+  const staged = join(dir, stagedName);
+  try {
+    writeFileSync(staged, data);
+    await ensureProjectGrid(page);
+    await scrollToTop(page);
+    await page.getByRole("button", { name: "Add media menu" }).click({ timeout: 20_000 });
+    const chooser = page.waitForEvent("filechooser", { timeout: 20_000 });
+    await page.getByRole("menuitem", { name: "Upload", exact: true }).click({ timeout: 20_000 });
+    await (await chooser).setFiles(staged);
+    await waitForUpload(page, stagedName, 120_000);
+    const tile = titleLocator(page, stagedName);
+    const id = await tile.evaluate((t, js) => (eval(js) as (t: Element) => string | undefined)(t), TILE_ID_JS).catch(() => undefined);
+    let renamed = await renameTile(page, tile, wanted);
+    if (!renamed) renamed = await renameTile(page, titleLocator(page, stagedName), wanted);
+    let landed = renamed && (await titleLocator(page, wanted).waitFor({ state: "attached", timeout: 10_000 }).then(() => true, () => false));
+    // Flow lists a new upload a little after it has finished (a move asked for right away found no such item, 2026-12-01),
+    // and a rename can be lost if the page is reloaded before Flow has saved it. So the answer waits until a FRESH load
+    // of the project shows the title, renaming again if the old staging name is what came back.
+    if (landed) {
+      landed = false;
+      for (let attempt = 0; attempt < 6 && !landed; attempt++) {
+        await reloadProject(page);
+        if (await titleLocator(page, wanted).count()) landed = true;
+        else if (await titleLocator(page, stagedName).count()) await renameTile(page, titleLocator(page, stagedName), wanted);
+        else await pause(page, 8000);
+      }
+    }
+    const out: UploadResult = { title: landed ? wanted : stagedName, id: id && !id.startsWith("title:") ? id : undefined, mime: info.mime, width: info.width, height: info.height, bytes: info.bytes, sha256: info.sha256 };
+    if (out.id) keepOriginal(out.id, data, info, out.title);
+    if (!landed) out.note = `The picture is in Flow but could not be renamed (its tile menu offered no Rename, or the new name did not show). It is called "${stagedName}": use flow_rename.`;
+    return out;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---- rename ----------------------------------------------------------------------------------------------------------
+
+export async function renameAsset(title: string, newTitle: string): Promise<{ title: string; previous: string; folder: string }> {
+  const page = await openProject();
+  const wanted = newTitle.trim();
+  if (!wanted || wanted.length > 120 || /[\r\n]/.test(wanted)) throw new Error("Give the new name as 1 to 120 characters on a single line.");
+  if (wanted === title) throw new Error("The new name is the same as the old one.");
+  const snap = await snapshot(page);
+  const clash = snap.items.find((a) => a.name === wanted);
+  if (clash) throw new Error(`Another item is already called "${wanted}"${clash.folder ? ` (in the folder "${clash.folder}")` : ""}. Nothing was renamed.`);
+  const homes = snap.items.filter((a) => a.name === title);
+  if (homes.length > 1) throw new Error(`"${title}" exists in more than one place (${homes.map((h) => h.folder || "All media").join(", ")}), so it is not clear which one to rename. Nothing was renamed.`);
+  const { tile, folder } = await findUnique(page, title);
+  if (!(await renameTile(page, tile, wanted))) {
+    const items = await page.locator('[role="menuitem"]').evaluateAll((ms) => ms.map((m) => (m.textContent ?? "").replace(/\s+/g, " ").trim())).catch(() => [] as string[]);
+    throw new Error(`Step "open the tile menu and choose Rename" failed for "${title}" (page ${page.url()}).${items.length ? ` Flow's menu offered: ${items.join(" | ")}` : " No menu appeared."}`);
+  }
+  if (!(await titleLocator(page, wanted).waitFor({ state: "attached", timeout: 10_000 }).then(() => true, () => false))) {
+    throw new Error(`Step "check the new title" failed: "${wanted}" did not show after renaming "${title}". Check flow_assets before trying again.`);
+  }
+  await reloadProject(page);
+  return { title: wanted, previous: title, folder };
+}
+
+// ---- delete (to Flow's Trash: recoverable) ---------------------------------------------------------------------------
+
+export interface DeleteResult {
+  dry_run: boolean;
+  items: { title: string; kind?: string; folder?: string; problem?: string }[];
+  trashed: string[];
+  failed: { title: string; error: string }[];
+}
+
+// What would be moved to Flow's Trash, and - when dry_run is false - the move itself, one title at a time. Flow keeps
+// trashed items with Restore, and this never deletes permanently.
+export async function deleteAssets(titles: string[], dryRun: boolean): Promise<DeleteResult> {
+  const page = await openProject();
+  const snap = await snapshot(page);
+  const items = titles.map((title) => {
+    const hits = snap.items.filter((a) => a.name === title);
+    if (!hits.length) return { title, problem: "No item has this exact title." };
+    if (hits.length > 1) return { title, problem: `Ambiguous: it exists in ${hits.map((h) => h.folder || "All media").join(" and ")}.` };
+    return { title, kind: hits[0].kind, folder: hits[0].folder ?? "" };
+  });
+  const out: DeleteResult = { dry_run: dryRun, items, trashed: [], failed: [] };
+  if (dryRun) return out;
+  for (const item of items) {
+    if (item.problem) {
+      out.failed.push({ title: item.title, error: item.problem });
+      continue;
+    }
+    try {
+      await trashAsset(item.title);
+      out.trashed.push(item.title);
+    } catch (err) {
+      out.failed.push({ title: item.title, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
+}
+
+// ---- folders (Flow's collections) ------------------------------------------------------------------------------------
+
+export async function createFolder(name: string): Promise<{ name: string; created: boolean }> {
+  const page = await openProject();
+  const wanted = name.trim();
+  if (!wanted || wanted.length > 60 || /[\r\n]/.test(wanted)) throw new Error("Give the folder a name of 1 to 60 characters on a single line.");
+  const snap = await snapshot(page, { folder: "" });
+  if (snap.folders.some((f) => f.name === wanted)) return { name: wanted, created: false };
+  if (snap.items.some((a) => a.name === wanted)) throw new Error(`An item is already called "${wanted}"; a folder with the same name would be confusing. Pick another name.`);
+  await ensureProjectGrid(page);
+  await ensureCollection(page, wanted);
+  const again = await snapshot(page, { folder: "" });
+  if (!again.folders.some((f) => f.name === wanted)) throw new Error(`Step "create the collection" did not stick: "${wanted}" is not in Flow's Collections list afterwards.`);
+  return { name: wanted, created: true };
+}
+
+export interface MoveResult {
+  folder: string;
+  moved: string[];
+  unchanged: string[];
+  failed: { title: string; error: string }[];
+}
+
+// "Move out of collection" on one item, from the collection that holds it: it goes back to All media.
+async function moveOut(page: Page, asset: FlowAsset): Promise<void> {
+  const folder = asset.folder ?? "";
+  await ensureProjectGrid(page);
+  await openCollection(page, folder);
+  const inside = await scanView(page, { stopAt: (list) => list.some((a) => a.name === asset.name) });
+  const hit = inside.assets.find((a) => a.name === asset.name);
+  if (!hit) throw new Error(`"${asset.name}" was not found inside the folder "${folder}".`);
+  const tile = tileOf(page, hit);
+  await hoverTile(page, tile);
+  await tile.getByRole("button", { name: "More options" }).click({ timeout: 15_000 });
+  const item = page.getByRole("menuitem", { name: "Move out of collection" });
+  if (!(await item.waitFor({ state: "visible", timeout: 10_000 }).then(() => true, () => false))) {
+    const items = await page.locator('[role="menuitem"]').evaluateAll((ms) => ms.map((m) => (m.textContent ?? "").replace(/\s+/g, " ").trim()));
+    await page.keyboard.press("Escape").catch(() => {});
+    throw new Error(`Step "Move out of collection" failed for "${asset.name}" in "${folder}": the menu offered ${items.length ? items.join(" | ") : "nothing"}.`);
+  }
+  await item.click();
+  await pause(page, 2000);
+  if (await tile.count()) throw new Error(`"${asset.name}" is still inside "${folder}" after Move out of collection.`);
+}
+
+// Moves items to a folder ("" or "All media" = back to the main grid). Flow has no menu item for entering a collection:
+// the items are selected with the multi-select key and dragged onto the collection's entry in the left menu, then the
+// collection is opened to check they arrived. Items in another folder are taken out first.
+export async function moveAssets(titles: string[], folder: string): Promise<MoveResult> {
+  const page = await openProject();
+  const toRoot = /^(|all media|root|\/)$/i.test(folder.trim());
+  const snap = await snapshot(page);
+  const target = toRoot ? "" : (snap.folders.find((f) => f.name === folder.trim()) ?? snap.folders.find((f) => f.name.toLowerCase() === folder.trim().toLowerCase()))?.name;
+  if (target === undefined) {
+    throw new Error(`There is no folder called "${folder}". Create it first with flow_create_folder. Folders now: ${snap.folders.map((f) => `"${f.name}"`).join(", ") || "none"}.`);
+  }
+  const out: MoveResult = { folder: target, moved: [], unchanged: [], failed: [] };
+  const inRoot: FlowAsset[] = [];
+  const elsewhere: FlowAsset[] = [];
+  for (const title of [...new Set(titles)]) {
+    const hits = snap.items.filter((a) => a.name === title);
+    if (!hits.length) out.failed.push({ title, error: "No item has this exact title." });
+    else if (hits.length > 1) out.failed.push({ title, error: `Ambiguous: it exists in ${hits.map((h) => h.folder || "All media").join(" and ")}.` });
+    else if ((hits[0].folder ?? "") === target) out.unchanged.push(title);
+    else if (hits[0].folder) elsewhere.push(hits[0]);
+    else inRoot.push(hits[0]);
+  }
+  for (const asset of elsewhere) {
+    try {
+      await moveOut(page, asset);
+      if (toRoot) out.moved.push(asset.name);
+      else inRoot.push({ ...asset, folder: "" });
+    } catch (err) {
+      out.failed.push({ title: asset.name, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  if (toRoot || !inRoot.length) {
+    await reloadProject(page);
+    return out;
+  }
+  const ids = inRoot.map((a) => a.id ?? `title:${a.name}`);
+  await ensureProjectGrid(page);
+  const entry = await ensureCollection(page, target);
+  const handle = await selectTiles(page, ids);
+  if (!handle) {
+    for (const a of inRoot) out.failed.push({ title: a.name, error: "Step \"select the items\" failed: none of them could be selected in the grid." });
+    return out;
+  }
+  await dragSelectionTo(page, handle, entry);
+  // The collection page can lag behind the drag, so it is opened afresh before counting.
+  await reloadProject(page);
+  await openCollection(page, target);
+  const there = await idsInView(page);
+  for (const a of inRoot) {
+    if (there.has(a.id ?? `title:${a.name}`)) out.moved.push(a.name);
+    else out.failed.push({ title: a.name, error: `Step "drag onto the folder" did not move it: it is not inside "${target}" afterwards.` });
+  }
+  await reloadProject(page);
+  return out;
 }

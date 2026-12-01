@@ -266,13 +266,39 @@ Tools available in web mode:
 
 | Tool | What it does | Cost |
 |---|---|---|
-| `flow_status` | Session, queue and limits | 0 |
+| `flow_status` | Session, queue and limits. Each job shows its full prompt, references, settings and result ids | 0 |
 | `flow_library` | Shared references and recent results | 0 |
-| `flow_assets` | Items in the project open in Flow | 0 |
+| `flow_assets` | Items in the Flow project, **folders included**. Filters: `kind`, `folder`, `text`, `job_id`. `details` adds Flow's info panel (prompt, references, creation date, model, aspect ratio) for up to 8 items; `thumbnails` adds a small picture per item. Works while a generation runs | 0 |
+| `flow_upload` | Puts a PNG, JPEG or WebP in the project under a name you choose. It then works as `asset:<name>` in references | 0 |
+| `flow_download` | Returns the original file of an item, with its sha256, mime type and size in pixels | 0 |
+| `flow_get` | A preview (a video comes as a grid of nine frames) or the file, for results, references and project items | 0 |
+| `flow_rename` | Renames an item | 0 |
+| `flow_create_folder`, `flow_list_folders`, `flow_move` | Folders (Flow calls them collections): create, list with counts, and move items in or out | 0 |
+| `flow_delete` | Moves items to Flow's Trash, in two steps (see below) | 0 |
 | `flow_image` | Generates an image, with optional references and green screen | 0 |
 | `flow_video` | Generates or animates a video with Omni 1.2 Flash | Credits |
 | `flow_wait` | Follows a job | 0 |
-| `flow_get` | Returns a preview or the original file | 0 |
+| `flow_cancel` | Cancels a job. A queued job is dropped; a running one cannot be stopped inside Flow, so the connector only stops waiting for it | 0 |
+
+**Sending a picture to Flow.** Claude's own sandbox cannot see files on your computer, so the picture has to arrive as content. `flow_upload` accepts three ways:
+
+1. `data_base64`: the picture's bytes. Fine for small images; a big one is a lot of text for Claude to write out.
+2. An **upload address**: call `flow_upload` with only `name` and you get a one-use address that lasts 10 minutes. Claude PUTs the raw bytes to it (`curl --data-binary`) if its sandbox has network access, then calls `flow_upload` again with `name` and `upload_id`. Nothing is ever stored before its bytes are checked to be a PNG, JPEG or WebP of at most 25 MB.
+3. `ref`: an id from `flow_library`, for a picture that is already in a folder you shared.
+
+The title must be free: nothing is overwritten. The reply carries the sha256 of the picture exactly as it arrived.
+
+**Original bytes.** Flow re-encodes what it stores: in our test a 9 KB PNG came back from Flow's own download as an 18 KB JPEG. So the connector keeps the exact bytes of every picture sent through `flow_upload` and `flow_download` returns those. For pictures and videos Flow itself made, `flow_download` returns Flow's own original download (never a preview).
+
+**Folders.** Flow's folders are *collections*. Items inside one leave "All media", which is why `flow_assets` looks in every folder. Flow has no menu item for putting an item in a collection, so `flow_move` selects the items and drags them onto the collection, then opens it to check they arrived. The connector does not delete folders.
+
+**Deleting.** `flow_delete` moves items to Flow's Trash, where Flow keeps them with a Restore button; nothing is deleted permanently. It always takes two calls: the first, without `confirm`, only lists what would go and returns a `dry_run_token`; the second, with `confirm: true` and that token, does it. A token works once, for the same list, for 10 minutes. Ask Claude to show you the list first.
+
+**Slow calls.** Listing the project means opening every folder, so `flow_assets` and `flow_list_folders` can take a minute on a big project. Moves, renames and uploads reload the project afterwards, because Flow keeps what it already fetched for a folder in memory and can show stale contents.
+
+**Pixel size.** Flow shows no pixel size for an item. The connector reports width and height for what it received or made itself; for the rest you get the aspect ratio from `details`.
+
+**Language.** The automation finds Flow's buttons by their English names, and the Flow window is always loaded in English (`?hl=en`), whatever language your Google account uses.
 
 **References without paths:** Claude uses identifiers, such as `ref:MyFolder/character.png` or `result:abc123/1`. The tools do not accept free-form paths on your computer. They also accept `asset:<title>` for something already in the Flow project.
 
@@ -287,7 +313,14 @@ Tools available in web mode:
 - The daily total counts **only what went through web mode**. Generations made in local mode or directly in Flow are not included.
 - The expected cost becomes the scene's cap: if Flow quotes more, nothing is generated. Check [the price table in the code](src/web-policy.ts) whenever Flow changes its prices.
 
-### 7.10 Controlling access
+### 7.10 After you change the code: restart so new tools appear
+
+1. Build: `npm run build`.
+2. Restart the connector: `npm run web:service -- restart` (or stop `npm run web` and start it again).
+3. In claude.ai, open **Customize → Connectors**, find the connector and **disconnect and reconnect** it (or remove and add it again), then start a **new chat**. Claude reads a connector's tool list when it connects, so an old chat keeps the old list.
+4. If a tool answers that the process owning the Flow window "is older than this tool", restart that process too: it is the app that started flow-mcp (Claude Code, Claude Desktop) or the panel. Web mode asks it to do the Flow work, and an older one does not know the new tools.
+
+### 7.11 Controlling access
 
 | I want to | Command |
 |---|---|

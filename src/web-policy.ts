@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
+import { EXT_OF, imageInfo, sha256 } from "./image-info.js";
 import { IS_MAC } from "./platform.js";
 import { readJson, WEB_DIR, writeJson } from "./web-auth.js";
 
@@ -149,3 +150,100 @@ export async function preview(file: string): Promise<Buffer> {
   });
   return stdout;
 }
+
+// ---- what each job was asked to do -------------------------------------------------------------------------------------
+// Flow keeps no record of which request made which picture, so the connector writes one: prompt, references, settings and
+// the titles the results ended up with. flow_status and flow_assets read it back.
+
+const JOBS_FILE = join(WEB_DIR, "jobs.json");
+
+export interface JobMeta {
+  job_id: string;
+  tool: "flow_image" | "flow_video";
+  created: string;
+  project: string;
+  prompt: string;
+  // Ids ("ref:", "result:", "asset:"), never paths.
+  references: string[];
+  start_image?: string;
+  loop?: boolean;
+  green_screen: boolean;
+  aspect_ratio: string;
+  variants?: number;
+  duration?: number;
+  resolution?: string;
+  expected_credits?: number;
+  // Filled in once the job has finished.
+  titles?: string[];
+  result_ids?: string[];
+}
+
+export const jobMetas = (): Record<string, JobMeta> => readJson<Record<string, JobMeta>>(JOBS_FILE, {});
+export const jobMeta = (id: string): JobMeta | undefined => jobMetas()[id];
+export function saveJobMeta(meta: JobMeta): void {
+  const all = jobMetas();
+  all[meta.job_id] = { ...all[meta.job_id], ...meta };
+  const keep = Object.values(all).sort((a, b) => a.created.localeCompare(b.created)).slice(-500);
+  writeJson(JOBS_FILE, Object.fromEntries(keep.map((m) => [m.job_id, m])));
+}
+// The Flow title of the asset behind each finished file: runGeneration renames every result to <project>-<file stem>.
+export const titleOfFile = (outputDir: string, file: string): string => `${basename(outputDir)}-${basename(file, extname(file))}`;
+
+// ---- what a file is -----------------------------------------------------------------------------------------------------
+
+export interface FileFacts {
+  mime: string;
+  bytes: number;
+  sha256: string;
+  width?: number;
+  height?: number;
+  duration_seconds?: number;
+}
+const VIDEO_MIME: Record<string, string> = { ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm" };
+
+export async function factsOf(file: string): Promise<FileFacts> {
+  const data = readFileSync(file);
+  try {
+    const i = imageInfo(data);
+    return { mime: i.mime, bytes: i.bytes, sha256: i.sha256, width: i.width, height: i.height };
+  } catch {
+    // not a picture: a video, or something else
+  }
+  const facts: FileFacts = { mime: VIDEO_MIME[extname(file).toLowerCase()] ?? "application/octet-stream", bytes: data.length, sha256: sha256(data) };
+  if (facts.mime.startsWith("video/")) {
+    try {
+      const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "json", file]);
+      const probe = JSON.parse(stdout) as { streams?: { width?: number; height?: number }[]; format?: { duration?: string } };
+      facts.width = probe.streams?.[0]?.width;
+      facts.height = probe.streams?.[0]?.height;
+      facts.duration_seconds = probe.format?.duration ? Math.round(Number(probe.format.duration) * 100) / 100 : undefined;
+    } catch {
+      // ffprobe is optional here
+    }
+  }
+  return facts;
+}
+
+// ---- pictures sent by the caller ------------------------------------------------------------------------------------------
+// Anyone holding a connector sign-in can send a picture, so what arrives is checked by its own bytes (PNG, JPEG or WebP,
+// 25 MB at most) before it is staged anywhere, and it is staged under a name this code chooses.
+
+export const UPLOAD_MAX = 25 * 1024 * 1024;
+const STAGE_DIR = join(WEB_DIR, "incoming");
+
+export function stageUpload(data: Buffer, id: string = randomBytes(12).toString("hex")): { id: string; file: string } {
+  if (!data.length || data.length > UPLOAD_MAX) throw new Error("The picture must be between 1 byte and 25 MB.");
+  if (!/^[0-9a-f]{24}$/.test(id)) throw new Error("Bad upload id.");
+  const kind = imageInfo(data).kind;
+  mkdirSync(STAGE_DIR, { recursive: true, mode: 0o700 });
+  const file = join(STAGE_DIR, `${id}${EXT_OF[kind]}`);
+  writeFileSync(file, data, { mode: 0o600 });
+  return { id, file };
+}
+export function takeStaged(id: string): string {
+  if (!/^[0-9a-f]{24}$/.test(id)) throw new Error("Unknown upload_id.");
+  const hit = existsSync(STAGE_DIR) ? readdirSync(STAGE_DIR).find((f) => f.startsWith(id)) : undefined;
+  if (!hit) throw new Error("Unknown or already used upload_id. Ask for a new upload slot with flow_upload (no arguments but name).");
+  return join(STAGE_DIR, hit);
+}
+export const clearStaged = (file: string) => rmSync(file, { force: true });

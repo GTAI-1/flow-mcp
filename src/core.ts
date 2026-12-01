@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { assemble, voiceTrack } from "./assemble.js";
@@ -8,7 +8,8 @@ import { KOKORO_DEFAULT_VOICE, KOKORO_MB, KOKORO_VOICES, kokoroReady, speakWithK
 import { extractFirstFrame, extractFrameAt, extractLastFrame } from "./chain.js";
 import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { presenter } from "./presenter.js";
-import { characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runGeneration } from "./flow.js";
+import { characterLook, createCharacter, createFolder, createProject, deleteAssets, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, libraryAssets, listAssets, listFolders, forgetCharacter, listCharacters, moveAssets, renameAsset, rememberCharacter, runAgentBatch, runContinue, runEdit, runGeneration, uploadImage } from "./flow.js";
+import { imageInfo } from "./image-info.js";
 import { JobQueue, type Job } from "./queue.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
@@ -131,7 +132,35 @@ export const shapes = {
   },
   cancel: { job_id: z.string() },
   retry: { job_ids: z.array(z.string()).optional().describe("Jobs to re-queue. Default: every failed job.") },
-  assets: { kind: z.enum(["image", "video", "scene"]).optional() },
+  assets: {
+    kind: z.enum(["image", "video", "scene"]).optional(),
+    folder: z.string().optional().describe("Only this folder (a Flow collection). An empty string means the main grid, 'All media'. Default: everything, folders included."),
+    text: z.string().optional().describe("Only items whose title contains this text (not case sensitive)."),
+    titles: z.array(z.string().min(1)).max(100).optional().describe("Only items with exactly these titles."),
+    details: z.boolean().default(false).describe("Also read Flow's info panel for each item (prompt, references used, creation date, model, aspect ratio). Slow: about 15 s each, so at most 8 items are read; narrow it with kind, folder, text or limit."),
+    thumbnails: z.boolean().default(false).describe("Include a small JPEG (base64) of each item, up to 24, so a picture can be recognised without opening Flow."),
+    limit: z.number().int().min(1).max(500).optional().describe("Keep only the first N items (newest first)."),
+  },
+  upload: {
+    name: z.string().min(1).max(120).describe("The title the picture gets in Flow, on one line. It must not be taken yet."),
+    path: z.string().optional().describe("Absolute path of a PNG, JPEG or WebP file on this computer. Use this or data_base64."),
+    data_base64: z.string().max(40_000_000).optional().describe("The picture's bytes, base64 encoded (PNG, JPEG or WebP, 25 MB at most). Use this or path."),
+    mime: z.enum(["image/png", "image/jpeg", "image/webp"]).optional().describe("Checked against the file's own bytes; a mismatch is refused."),
+  },
+  rename: {
+    title: z.string().min(1).describe("Exact current title (see flow_assets)."),
+    new_title: z.string().min(1).max(120).describe("The new title. It must not be taken yet."),
+  },
+  create_folder: { name: z.string().min(1).max(60).describe("Folder name. Flow's folders are collections; creating one that exists changes nothing.") },
+  list_folders: {},
+  move: {
+    titles: z.array(z.string().min(1)).min(1).max(50).describe("Exact titles of the items to move."),
+    folder: z.string().describe("Destination folder name (it must exist: flow_create_folder), or an empty string / 'All media' to take them out of their folder."),
+  },
+  delete_assets: {
+    titles: z.array(z.string().min(1)).min(1).max(50).describe("Exact titles to move to Flow's Trash."),
+    dry_run: z.boolean().default(true).describe("true (the default) only lists what would be moved. Flow asks no confirmation of its own, so show the list to the user before calling again with dry_run false. Items go to Flow's Trash, where they can be restored; nothing is deleted permanently."),
+  },
   download: {
     project: z.string().min(1).describe("Local folder name under the output root."),
     assets: z.array(z.string().min(1)).max(30).default([]).describe("Titles (or title prefixes) from flow_assets, in the order they should be numbered."),
@@ -141,6 +170,7 @@ export const shapes = {
       .min(1)
       .optional()
       .describe("Name of a Flow collection: every image in it comes down in ONE ZIP (originals), each under its own title. Use it to fetch a batch whose download stopped."),
+    exact: z.boolean().default(false).describe("Match each title in full instead of by its start. Items inside folders are found too."),
   },
   assemble: {
     project: z.string().min(1).describe("Same project name used in flow_generate."),
@@ -416,7 +446,7 @@ export const shapes = {
 
 type Args<K extends keyof typeof shapes> = z.infer<z.ZodObject<(typeof shapes)[K]>>;
 
-export const jobView = ({ id, status, params, files, attempts, credits, progress, note, error, failed_scenes }: Job) => ({
+export const jobView = ({ id, status, params, files, attempts, credits, progress, note, error, failed_scenes, cancelRequested }: Job) => ({
   id,
   status,
   project: params.output_dir,
@@ -429,6 +459,21 @@ export const jobView = ({ id, status, params, files, attempts, credits, progress
   note,
   error,
   failed_scenes,
+  cancel_requested: cancelRequested || undefined,
+  // What was asked for, so a job can be understood later without the call that made it.
+  request: {
+    type: params.type,
+    model: params.model,
+    aspect_ratio: params.aspect_ratio,
+    duration: params.duration,
+    resolution: params.resolution,
+    variants: params.variants,
+    max_credits: params.max_credits,
+    first_frame: params.first_frame,
+    last_frame: params.last_frame,
+    reference_images: params.reference_images,
+    download_quality: params.download_quality,
+  },
 });
 
 // One implementation runs in whichever process owns the Flow tab; the other process talks to it over HTTP (remote.ts).
@@ -451,6 +496,12 @@ export interface Core {
   edit(a: Args<"edit">): Promise<unknown>;
   trash(a: Args<"trash">): Promise<unknown>;
   discard(a: Args<"discard">): Promise<unknown>;
+  upload(a: Args<"upload">): Promise<unknown>;
+  rename(a: Args<"rename">): Promise<unknown>;
+  create_folder(a: Args<"create_folder">): Promise<unknown>;
+  list_folders(): Promise<unknown>;
+  move(a: Args<"move">): Promise<unknown>;
+  delete_assets(a: Args<"delete_assets">): Promise<unknown>;
   set_key(a: Args<"set_key">): Promise<unknown>;
   continue_shot(a: Args<"continue_shot">): Promise<unknown>;
   agent(a: Args<"agent">): Promise<unknown>;
@@ -589,7 +640,12 @@ export class LocalCore implements Core {
   async cancel({ job_id }: Args<"cancel">) {
     const job = this.queue.cancel(job_id);
     if (!job) throw new Error(`No job with id ${job_id}. Use flow_status to list jobs.`);
-    return jobView(job);
+    return {
+      ...jobView(job),
+      ...(job.cancelRequested && job.status === "running"
+        ? { note: "Stopping. Flow cannot stop a generation that has already started, so this only stops waiting for it: nothing is downloaded, and Flow may still finish it in the project (and charge credits for a video). Call flow_wait to see the final state." }
+        : {}),
+    };
   }
 
   async retry({ job_ids }: Args<"retry">) {
@@ -624,12 +680,68 @@ export class LocalCore implements Core {
     return { jobs: jobs.map(jobView) };
   }
 
-  async assets({ kind }: Args<"assets">) {
-    if (this.queue.busy) throw new Error(BUSY);
-    return (await listAssets()).filter((a) => !kind || a.kind === kind).map(({ name, kind }) => ({ name, kind }));
+  // Listing only looks, so it works while a generation runs (it then reads from a second tab).
+  async assets({ kind, folder, text, titles, details, thumbnails, limit }: Args<"assets">) {
+    const entries = await libraryAssets({ kind, folder, text, titles, details, thumbnails, limit, busy: this.queue.busy });
+    return entries.map(({ name, kind, folder, preview, info, ...rest }) => ({
+      name,
+      kind,
+      folder: folder ?? "",
+      ...(preview ? { thumbnail_base64: preview } : {}),
+      ...(info ? { info } : {}),
+      ...(rest.info_error ? { info_error: rest.info_error } : {}),
+    }));
   }
 
-  async download({ project, assets, quality, collection }: Args<"download">) {
+  async upload({ name, path, data_base64, mime }: Args<"upload">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    if (Boolean(path) === Boolean(data_base64)) throw new Error("Pass exactly one of `path` and `data_base64`.");
+    let file = path;
+    let temp: string | undefined;
+    try {
+      if (data_base64) {
+        const bytes = Buffer.from(data_base64, "base64");
+        if (!bytes.length || bytes.length > 25 * 1024 * 1024) throw new Error("The picture must be between 1 byte and 25 MB.");
+        temp = mkdtempSync(join(tmpdir(), "flow-mcp-in-"));
+        file = join(temp, "upload.bin");
+        writeFileSync(file, bytes);
+      } else if (!path || !existsSync(path)) {
+        throw new Error(`File not found: ${path}`);
+      }
+      if (mime && imageInfo(readFileSync(file!)).mime !== mime) throw new Error(`The file is not ${mime}: its own bytes say ${imageInfo(readFileSync(file!)).mime}.`);
+      const done = await uploadImage(file!, name);
+      return { ...done, use_as: `asset:${done.title}` };
+    } finally {
+      if (temp) rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
+  async rename({ title, new_title }: Args<"rename">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    const done = await renameAsset(title, new_title);
+    return { ...done, use_as: `asset:${done.title}` };
+  }
+
+  async create_folder({ name }: Args<"create_folder">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    return createFolder(name);
+  }
+
+  async list_folders() {
+    return listFolders(this.queue.busy);
+  }
+
+  async move({ titles, folder }: Args<"move">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    return moveAssets(titles, folder);
+  }
+
+  async delete_assets({ titles, dry_run }: Args<"delete_assets">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    return deleteAssets(titles, dry_run);
+  }
+
+  async download({ project, assets, quality, collection, exact }: Args<"download">) {
     if (this.queue.busy) throw new Error(BUSY);
     if (!assets.length && !collection) throw new Error("Name the assets to download, or a collection.");
     const dir = projectDir(project);
@@ -640,7 +752,7 @@ export class LocalCore implements Core {
     let next = Math.max(0, ...readdirSync(dir).map((f) => Number(f.match(/^clip-(\d+)/)?.[1] ?? 0))) + 1;
     for (const name of assets) {
       try {
-        files.push(...(await downloadAsset(name, join(dir, `clip-${String(next++).padStart(2, "0")}`), quality)));
+        files.push(...(await downloadAsset(name, join(dir, `clip-${String(next++).padStart(2, "0")}`), quality, exact)));
       } catch (err) {
         throw new Error(`${err instanceof Error ? err.message : err} (downloaded so far: ${files.length})`);
       }
