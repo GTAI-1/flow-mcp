@@ -12,6 +12,9 @@ Claude / Codex ──stdio──> flow-mcp ──Chrome DevTools Protocol──>
 ```
 
 **MCP** = Model Context Protocol, the standard that lets Claude use outside tools.
+Want a full walkthrough, including the web connector for claude.ai and how to work on the code? See
+[TUTORIAL.md](TUTORIAL.md).
+
 New here? [GETTING-STARTED.md](GETTING-STARTED.md) takes you from nothing to your first video, step by step, and
 [OVERVIEW.md](OVERVIEW.md) explains what it does in plain English, with no code names.
 
@@ -191,9 +194,13 @@ agree on what is running. That API listens on 127.0.0.1 only and needs a per-run
 | `flow_status` | Session state (signed in, project open, plan, credits left), queue, pacing, prompt playbook |
 | `flow_generate` | Queue scenes: prompt, image or video, model, aspect, duration, resolution, variants, first/last frame, reference images, `max_credits` cap |
 | `flow_wait` | Wait for jobs, or for the task id of a slow call; returns file paths and results. Answers within about 40 s, so call again until `finished` is true |
-| `flow_cancel` | Cancel a job that has not started |
+| `flow_cancel` | Cancel a job. A queued job is dropped. A job that is already running cannot be stopped inside Flow (its progress tile offers only "Reuse prompt"), so this stops waiting for it: nothing is downloaded and Flow may still finish it, and charge credits if it is a video |
 | `flow_retry` | Re-queue failed jobs with the same settings and file names (a failed tile is first retried inside Flow with its own free Retry button: `retries`, default 1) |
-| `flow_assets` | List images and videos already in the Flow project (usable as `asset:<title>`) |
+| `flow_assets` | List images and videos in the Flow project, **folders included** (items inside a folder are not in "All media"), usable as `asset:<title>`. Works while a generation runs. Filters: `kind`, `folder`, `text`, `titles`, `limit`; `details` adds Flow's info panel for up to 8 items (prompt, references used, creation date, model, aspect ratio); `thumbnails` adds a small JPEG per item |
+| `flow_upload` | Put a PNG, JPEG or WebP in the project under a title you choose (`path` or `data_base64`), then use it as `asset:<title>`. Refuses a taken title; returns the sha256 of the file as sent. Flow re-encodes what it stores (a PNG came back as a JPEG), so `flow_download` gives back the exact file you uploaded |
+| `flow_rename` | Rename an item by its exact title. Refuses a taken new title or an ambiguous old one |
+| `flow_create_folder`, `flow_list_folders`, `flow_move` | Folders are Flow's *collections*. Create one, list them with their counts, and move items in or out (`folder: ""` = back to All media). Flow has no menu item for entering a collection, so items are dragged onto it, and each move is checked afterwards |
+| `flow_delete` | Move items to Flow's Trash (recoverable; never permanent). `dry_run` is true by default: it lists what would go, and only a second call with `dry_run: false` moves them |
 | `flow_download` | Download existing project media without regenerating. Free, including the 1080p / 2K upscale. A scene comes down as one stitched film. `collection` brings a whole Flow collection down as one ZIP of originals |
 | `flow_trash` | Move an image, video or scene in the Flow project to Flow's Trash, where it can be restored. Exact title only; refuses if two items share it; never deletes permanently |
 | `flow_agent_images` | Fast image batch: hands up to 50 scenes to Flow's own Agent mode, rendered in parallel (20 images in ~204 s), 0 credits. The finished images are gathered into a Flow collection and come down as ONE ZIP of originals, checked against the batch and downloaded again if one is missing; if that step fails, the batch stops and says where the images are, and never downloads them one by one. If Agent mode cannot be used at all, the batch stops with the reason. Each image is matched back to its scene by its stored prompt, so file numbers are right in any finish order. Scenes the agent drops are re-asked of it (up to 2 rounds), then re-run one by one. `references` attaches characters, places and objects once in the agent's composer (like its + button), and `scene_references` says which scenes use which, so a whole story stays on-model; scenes made one by one keep their references |
@@ -264,6 +271,8 @@ build."* Then fully quit and reopen your assistant app so it loads the new versi
 ---
 
 ## Licence and risk
+
+Released under the [ISC License](LICENSE).
 
 This automates Flow's web interface. It can break whenever Google changes that interface, and
 automated use may be against Google's terms of service. Use it on your own account, at your own

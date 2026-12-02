@@ -742,3 +742,62 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   scene), tile menu and the Download submenu (1K/2K; 4K disabled). The left menu of a project with no videos or
   uploads shows no Videos/Uploads entries, plus a new `Create tool`. Checked with a test MCP: lengths quoted 21
   (Omni 1.2 7 s 720p), 14 (12 s 360p) and 10 (Omni 1.1 6 s) with max_credits 0, and a free image made end to end; then a 5-image agent batch (5 of 5 from the agent, in order, agent off and confirm back on Always afterwards, 0 credits) and one paid Omni 1.2 Flash clip, 3 s at 360p for 3 credits (the user's OK): 360x640, 3.0 s with sound, clean at 8 frames a second.
+
+- WEB CONNECTOR (built 2026-11-25, `npm run web`; src/web.ts, web-auth.ts, web-policy.ts): a small tool set over
+  Streamable HTTP + OAuth for claude.ai / Claude Design; stdio mode unchanged. Proven first with a throwaway probe:
+  Claude Design called a custom connector, got an image result as a temp file and uploaded it as a design asset
+  (copying it to /mnt/user-data/outputs first). A quick-tunnel URL with a secret path and JSON replies showed
+  "Couldn't reach" (initialize 200, then nothing); a new host, plain /mcp and SSE connected (which change fixed it is
+  unknown). claude.ai probes `server/discover` (2026-07-28), gets 400 from the SDK and falls back fine; a lone
+  `initialize` with nothing after it also happens on connections that work. Access needs a one-time code from
+  `npm run web:pair`; tools take only ids (`ref:` inside the shared folders, `result:`), never paths; video is
+  Omni 1.2 Flash with max_credits = the computed price; over 25 per clip or 100 per day (this connector's own ledger,
+  not other flow-mcp use) needs "Allow" in a dialog on the Mac. green_screen lays a still on #00B140 exactly like
+  the owner's existing mascot still-preparation script (SSIM 1.0). Verified in isolation: OAuth, refusals, byte-identical reference download.
+  NOT yet verified: a generation through it, the Mac dialog, claude.ai over Tailscale Funnel, and whether Design can
+  take a full-size picture or a video from a tool result.
+  UPDATE (same day): live through Tailscale Funnel at the owner's *.ts.net address + /mcp (kept out of this file)
+  (`tailscale funnel --bg 8790`), kept running by `npm run web:service -- install|restart|uninstall` (LaunchAgent
+  local.flow-mcp.web; restart it after a build; log ~/.flow-mcp/web/web.log). One free image through the web tools
+  with the canonical still as reference came back on-model on a flat green that was #07AB4A, not the #00B140 asked
+  for: key on the measured colour. Public checks: 401 without token, Studio routes 404.
+
+- LIBRARY TOOLS (mapped live 2026-12-01 on the user's own project, then built: flow_upload, flow_rename, flow_create_folder,
+  flow_list_folders, flow_move, flow_delete, richer flow_assets and flow_cancel; in flow.ts under "LIBRARY"; web names the
+  same plus flow_download). What Flow does, as found:
+  1. FOLDERS ARE COLLECTIONS and items inside one LEAVE All media, so every listing walks the grid AND each collection.
+     A collection tile reads "<name> image 26 videocam 16" (counts per kind). The left list `Collections` (hidden until
+     "Toggle library") is `ul[aria-label=Collections] > li > div[data-item-id=<uuid>][data-depth] > button > span`, it
+     lists EMPTY collections (the grid may not) and it nests. An item's menu has NO "move to folder": entering is the
+     Cmd+drag onto the left entry (existing selectTiles/dragSelectionTo); leaving is the menu item "Move out of
+     collection", which only exists inside a collection's own view. A collection tile's menu: Favorite, Download
+     collection, Rename, "Move all contents to trash" (never used).
+  2. STALE VIEWS: a collection (and the root grid) opened by in-app navigation shows what Flow fetched EARLIER. Right
+     after a move it listed an item inside the folder it had just left. Every read that follows a change now starts from
+     a full page load (reloadProject), and every mutation ends with one.
+  3. A NEW UPLOAD IS LISTED LATE: a move asked for right after an upload found "no such item". uploadImage now answers
+     only once a fresh load shows the title (and renames again if the staging name is what came back).
+  4. FLOW RE-ENCODES UPLOADS: a 9086-byte PNG came back from Download as an 18396-byte JPEG with another hash (an
+     uploaded tile's Download has no size submenu). So uploadImage keeps the exact bytes in ~/.flow-mcp/originals by
+     media id, and downloadAsset hands those back (identical sha256 verified). Generated images offer "1K Original size",
+     "2K Upscaled", "4K Upscaled" in the submenu.
+  5. NO CANCEL FOR A RUNNING GENERATION: an in-progress tile's only button is "Reuse prompt" (no More options). cancel()
+     on a running job sets cancelRequested; waitForNewMedia / runGeneration stop at their next check (nothing downloaded,
+     status "cancelled"), and Flow may still finish it (credits for a video). Queued jobs are simply dropped. The pacing
+     pause between jobs means a second job is usually still queued when you cancel it: test a running cancel on the FIRST
+     job of a fresh queue.
+  6. INFO PANEL: opening an item (click the tile, /edit/<id>) and pressing "Show asset info" shows `flow-info-panel`:
+     title, the prompt (`flow-expandable-prompt span`), reference chips (`img[alt="Ingredient image"]`, no names: matched to
+     assets by the first 60 characters of the thumbnail's /asb/ address), "Created <date>", model, aspect ratio, "Thinking
+     level". NO pixel size anywhere. ~15 s per item, so details is capped at 8.
+  7. READING WHILE A JOB RUNS: libraryAssets opens a SECOND TAB (read only) when the queue is busy, then closes it and
+     brings the main tab back; verified a free image finished normally during a 80 s listing. Mutations still refuse
+     while busy.
+  8. Page language: some tile labels came back in Portuguese ("Editar primeira imagem") on a pt-BR Chrome even with ?hl=en;
+     every driver step still uses the English names, which held.
+  Web side: uploads reach the server as data_base64, a one-use signed PUT slot (/upload/<slot>) or a `ref:`; the bytes are
+  checked as PNG/JPEG/WebP (image-info.ts) and staged under a name the code picks. flow_delete takes two calls (dry run ->
+  dry_run_token -> confirm). jobs.json keeps each web job's prompt, references and result titles for flow_status/assets.
+  TRAP I CAUSED: running a test with FLOW_MCP_HOME pointing at a scratch dir while the Flow Chrome was closed made
+  getBrowser LAUNCH Chrome with a scratch profile (user-data-dir under the scratchpad), and the user then worked in it. Never
+  start the driver in a scratch home unless Chrome is already up; check `ps` for the profile afterwards.

@@ -10,6 +10,10 @@ async function call(method: string, args: unknown): Promise<unknown> {
     body: JSON.stringify(args ?? {}),
   });
   const data = (await res.json()) as { error?: string };
+  // An owner that predates a tool answers 404 for it. Say so in words: the fix is to restart that process, not to retry.
+  if (res.status === 404 && data.error === "Not found.") {
+    throw new Error(`The flow-mcp process that owns the Flow tab (port ${PORT}) is older than this tool and does not know "${method}". Restart that process (the app that started it, or the panel) so it loads the new code, then try again.`);
+  }
   if (!res.ok) throw new Error(data.error ?? `flow-mcp owner process answered ${res.status}`);
   return data;
 }
@@ -33,6 +37,12 @@ export class RemoteCore implements Core {
   edit = (a: unknown) => call("edit", a);
   trash = (a: unknown) => call("trash", a);
   discard = (a: unknown) => call("discard", a);
+  upload = (a: unknown) => call("upload", a);
+  rename = (a: unknown) => call("rename", a);
+  create_folder = (a: unknown) => call("create_folder", a);
+  list_folders = () => call("list_folders", {});
+  move = (a: unknown) => call("move", a);
+  delete_assets = (a: unknown) => call("delete_assets", a);
   set_key = (a: unknown) => call("set_key", a);
   continue_shot = (a: unknown) => call("continue_shot", a);
   agent = (a: unknown) => call("agent", a);
