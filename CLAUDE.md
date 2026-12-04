@@ -742,3 +742,33 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   scene), tile menu and the Download submenu (1K/2K; 4K disabled). The left menu of a project with no videos or
   uploads shows no Videos/Uploads entries, plus a new `Create tool`. Checked with a test MCP: lengths quoted 21
   (Omni 1.2 7 s 720p), 14 (12 s 360p) and 10 (Omni 1.1 6 s) with max_credits 0, and a free image made end to end; then a 5-image agent batch (5 of 5 from the agent, in order, agent off and confirm back on Always afterwards, 0 credits) and one paid Omni 1.2 Flash clip, 3 s at 360p for 3 credits (the user's OK): 360x640, 3.0 s with sound, clean at 8 frames a second.
+- EXTEND (mapped live 2026-11-24; BUILT as `flow_extend` / runExtend, verified the same day). Click a video tile -> /project/<id>/edit/<uuid> (the
+  scene editor; buttons unchanged since 2026-11-21). The timeline clip is `.timeline-contents [cdkdrag]` (class `clip`;
+  right-click menu: Copy, Paste, Save to Project, Download, Delete). The `+` after it is button `Add clip`, which now
+  opens a menu: `Add clip` and `Extend` (menuitem text "keyboard_double_arrow_right Extend", so match /Extend/).
+  Extend mode: a grey "Extend" block appears after the clip on the timeline, the prompt box becomes textbox
+  "What happens next?", the chips read `Settings trigger` "4s", "Omni 1.2 Flash" and `Exit extend mode` ("Extend x").
+  The Settings trigger opens slider `Extend Length` (input range min 3, max 10, step 1, value = seconds, default 4)
+  with the quote link "<N> credits": 1 credit a second on a 360p clip (3 s = 3 ... 10 s = 10); a 720p clip not yet
+  quoted. `Exit extend mode` leaves it with nothing added. Two paid runs (3 credits each, the user's OK): rendering takes
+  ~40 s, the timeline clip carries class `is-extend-generating` and the view shows "NN%"; then "Total duration" grows,
+  a `Redo Extend` button appears, and the result is the SAME clip in the SAME grid tile (a "stacks" icon, no new tile),
+  so downloading that tile gives the whole longer clip: 3 -> 6 -> 9.0 s, joins seamless at 8 frames a second. Escape
+  with no popover open LEAVES the editor, so runExtend presses it only while the slider shows. core.extend frames the
+  prompt the way the user's own extensions worked: "Continue the scene seamlessly for N seconds ..." + "Keep the same
+  characters, look, style, lighting and camera" unless the prompt already says so.
+- DOCKED AGENT PANEL (2026-11-24): an agent conversation now stays open as a panel on the right (`flow-agent-panel`
+  with `.agent-panel-header`: "Open session history", "Agent settings", "Close"); while it shows, the page's prompt box,
+  Settings trigger and Flow Agent switch are gone. One appeared mid-session with a "Develop a storyboard" conversation
+  nobody typed, and agent mode was found ON. closeAgentPanel() presses its Close (ends nothing); runGeneration and
+  runExtend close it and switch the agent off before starting, setAgentMode closes it on every try, and
+  closeAgentSession closes it too. With the agent on and no conversation the composer reads "What's next?".
+- RETIRED MODELS REMOVED (2026-12-04, the user's call): Omni 1.1 Flash, Veo 3.1 Fast and Veo 3.1 Quality leave Flow on
+  2026-12-05. Studio lists only Omni 1.2 Flash and Veo 3.1 - Lite, and a panel whose saved state names a retired model
+  switches to the default at load (without that VIDEO_COST[model] is undefined and the whole page dies). Omni 1.2
+  tripled the price of an 8 s 720p clip (24, was 12), so the guides' examples are now 360p. From Google's help page
+  (support.google.com/flow/answer/16526234): Extend is 1 credit a second at 360p and 3 at 720p, and needs a paid AI plan;
+  upscaling to 1080p is free up to 10 s, then 1 credit a second, also paid plans only. There is no audio or
+  text-to-speech price because Flow makes no audio on its own; voices work only inside video generations.
+- NEVER TOUCH THE OPEN FLOW WINDOW JUST TO LOOK SOMETHING UP (2026-12-02): it is shared by every chat and app. Read
+  Google's help pages instead.

@@ -11,9 +11,9 @@ talking to an AI assistant, or click through it yourself in its control panel, *
 ## 1. What it costs
 
 **Flow itself: free.** All you need is a Google account (a Gmail). Flow gives every account **50 free
-credits a day**; unused credits don't carry over. Stills cost nothing, and a short video clip is about 7–12
-credits, so a free account makes a few clips a day. A paid Google AI plan adds more credits and unlocks
-1080p downloads.
+credits a day**; unused credits don't carry over. Stills cost nothing. Video costs 1 credit a second at 360p
+and 3 at 720p, so an 8-second clip is 8 or 24 credits and a free account makes a few clips a day. A paid Google
+AI plan adds more credits and unlocks 1080p downloads.
 
 **An AI assistant: optional, and you only need one.**
 
@@ -183,7 +183,7 @@ asks before spending.
 1. *"Check my Flow session."*
 2. *"Create a character called Pip, a small lamplighter in a flat cartoon style."* (free)
 3. *"Draw three stills with Pip: a dark rooftop, him lighting a lamp, the whole hillside glowing."* (free)
-4. *"Turn the first still into an 8-second clip at 720p."* (about 12 credits)
+4. *"Turn the first still into an 8-second clip at 360p."* (8 credits; 24 at 720p)
 5. *"Record a warm narration for it."* (free)
 6. *"Put the narration on the clip."* (free)
 7. *"Add bold captions."* (free)

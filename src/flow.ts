@@ -76,6 +76,17 @@ async function pickAgentImageModel(page: Page): Promise<void> {
 
 // The agent settings panel replaces the composer, hiding the Agent button. Back leaves it; since 2026-11-21 the defaults
 // sit one level deeper ("Image defaults"), so it can take two Backs. Changes there save as they are made.
+// Since 2026-11-24 an agent conversation stays open as a panel docked on the right (`flow-agent-panel`, header with
+// "Open session history", "Agent settings", "Close"). While it shows, the page's own prompt box, Settings trigger and
+// Flow Agent switch are gone, so every job that needs the plain composer closes it first. Closing it ends nothing.
+async function closeAgentPanel(page: Page): Promise<void> {
+  const close = page.locator("flow-agent-panel .agent-panel-header").getByRole("button", { name: "Close", exact: true });
+  if (await close.isVisible().catch(() => false)) {
+    await close.click({ timeout: 5000 }).catch(() => {});
+    await pause(page, 1000);
+  }
+}
+
 async function closeAgentSettings(page: Page): Promise<void> {
   const back = page.locator("flow-agent-panel").getByRole("button", { name: "Back", exact: true });
   for (let i = 0; i < 3 && (await back.isVisible().catch(() => false)); i++) {
@@ -380,7 +391,7 @@ async function pickModel(page: Page, model: string): Promise<void> {
   await pause(page, 700);
 }
 
-// Omni 1.1 Flash offers 4s/6s/8s/10s radios. Omni 1.2 Flash (2026-11-21) has a "Length" slider instead: an
+// Omni 1.1 Flash (gone from Flow on 2026-12-05) had 4s/6s/8s/10s radios. Omni 1.2 Flash has a "Length" slider: an
 // <input type=range> 0..12 that reads "Length 3 Sec" .. "Length 15 Sec" in the popover. The slider's own value is not
 // in seconds, so it is moved by keys from its first step and the popover's own "<N> Sec" text is checked.
 async function pickDuration(page: Page, seconds: number): Promise<void> {
@@ -1137,8 +1148,8 @@ export async function runGeneration(job: Job): Promise<string[]> {
   const s = job.params;
 
   await ensureProjectGrid(page);
-  const agent = agentToggle(page);
-  if ((await agent.getAttribute("aria-pressed")) === "true") await agent.click();
+  await closeAgentPanel(page);
+  await setAgentMode(page, false);
   const clear = page.getByRole("button", { name: "Clear prompt" });
   if (await clear.isVisible().catch(() => false)) await clear.click();
 
@@ -1676,6 +1687,126 @@ export async function runEdit(job: Job): Promise<string[]> {
   return saved;
 }
 
+// Flow's Extend (mapped and run live 2026-11-24): in the clip's scene editor, the `Add clip` button after the timeline
+// clip opens a menu with "Extend"; the prompt box becomes "What happens next?", and the `Settings trigger` opens an
+// "Extend Length" slider (3-10, value = seconds) with a quote. Flow adds the new seconds to the SAME clip and the same
+// grid tile (no new tile), so the finished file is that tile downloaded again: 3 s + 3 s came back as one 6.0 s clip
+// with a seamless join. Escape with no menu open leaves the editor, so popovers are closed by clicking their trigger.
+export async function runExtend(job: Job): Promise<string[]> {
+  const state = await getFlowState();
+  if (!state.signedIn || !state.inProject) throw new Error(state.hint);
+  const page = await getFlowPage();
+  const s = job.params;
+  const title = s.extend_asset!;
+  const seconds = s.duration ?? 8;
+
+  await ensureProjectGrid(page);
+  await closeAgentPanel(page);
+  await setAgentMode(page, false);
+  const matches = (a: FlowAsset) => a.kind === "video" && a.name.toLowerCase().startsWith(title.toLowerCase());
+  const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
+  if (!found) throw new Error(`No video whose title starts with "${title}". Use flow_assets to list titles.`);
+  const tile = tileOf(page, found);
+  await tile.scrollIntoViewIfNeeded();
+  await tile.click();
+  await page.waitForURL(/\/edit\//, { timeout: 20_000 });
+  await pause(page, 2500);
+
+  const total = async () => /Total duration:?\s*(\d+):(\d+):(\d+)/.exec(await page.locator("main").first().innerText())?.slice(1).map(Number);
+  const before = await total();
+  const leave = async () => {
+    const exit = page.getByRole("button", { name: "Exit extend mode" });
+    if (await exit.isVisible().catch(() => false)) await exit.click().catch(() => {});
+    await page.getByRole("button", { name: "Back button to go to previous page" }).click().catch(() => {});
+    await pause(page, 2000);
+  };
+
+  await page.getByRole("button", { name: "Add clip" }).last().click();
+  await page.getByRole("menuitem", { name: /Extend/ }).click({ timeout: 8000 });
+  const box = page.getByRole("textbox", { name: "What happens next?" });
+  await box.waitFor({ state: "visible", timeout: 10_000 });
+
+  // Length and quote. The slider's value is the length in seconds.
+  const trigger = page.getByRole("button", { name: "Settings trigger" });
+  await trigger.click();
+  const slider = page.getByRole("slider", { name: "Extend Length" });
+  await slider.waitFor({ state: "visible", timeout: 8000 });
+  // One Escape closes this popover (checked live); with nothing open, Escape would leave the editor, so only then.
+  const closePopover = async () => {
+    if (!(await slider.isVisible().catch(() => false))) return;
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur?.());
+    await page.keyboard.press("Escape");
+    await slider.waitFor({ state: "hidden", timeout: 4000 }).catch(() => {});
+  };
+  const min = Number(await slider.getAttribute("min"));
+  const max = Number(await slider.getAttribute("max"));
+  if (seconds < min || seconds > max) {
+    await closePopover();
+    await leave();
+    throw new Error(`Flow extends by ${min} to ${max} s at a time; ${seconds} s is outside that. Nothing was generated.`);
+  }
+  await slider.focus();
+  await page.keyboard.press("Home");
+  for (let i = 0; i < seconds - min; i++) await page.keyboard.press("ArrowRight");
+  await pause(page, 500);
+  const quote = await page.getByRole("link", { name: /^\d[\d,]*\s+credits?$/ }).first().innerText();
+  const cost = Number(quote.match(/\d+/)?.[0] ?? NaN);
+  const landed = Number(await slider.inputValue());
+  await closePopover();
+  await pause(page, 400);
+  if (landed !== seconds) {
+    await leave();
+    throw new Error(`Flow's Extend Length slider did not land on ${seconds} s (it shows ${landed} s). Nothing was generated.`);
+  }
+  if (Number.isNaN(cost) || cost > s.max_credits) {
+    await leave();
+    throw new Error(`Flow quotes ${quote} for this extension, above max_credits=${s.max_credits}. Nothing was generated. Raise max_credits or extend by fewer seconds.`);
+  }
+  job.credits = cost;
+
+  await box.click();
+  await page.keyboard.type(s.prompt.replace(/\s*\n+\s*/g, " ").trim(), { delay: 8 });
+  await pause(page, 600);
+  const start = page.getByRole("button", { name: "Start generation" });
+  if (!(await start.isEnabled())) {
+    await leave();
+    throw new Error("Flow did not accept the extension prompt (Start generation stayed disabled). Nothing was generated.");
+  }
+  await start.click();
+
+  // While it renders the timeline clip carries the class `is-extend-generating` and the view shows "NN%".
+  const generating = page.locator(".timeline-contents .is-extend-generating");
+  const deadline = Date.now() + EDIT_TIMEOUT_MS;
+  let seen = false;
+  for (;;) {
+    await pause(page, 3000);
+    const busy = (await generating.count()) > 0;
+    const text = await page.locator("main").first().innerText();
+    const pct = text.match(/(\d+)%/)?.[0];
+    job.progress = pct;
+    if (busy || pct) seen = true;
+    else if (seen) break;
+    else if (Date.now() > deadline - EDIT_TIMEOUT_MS + 20_000) {
+      const failure = text.split("\n").find((l) => FAILURE_TEXT.test(l));
+      throw new Error(`Flow did not start the extension${failure ? `: ${failure.slice(0, 300)}` : "."} Check the clip in Flow before trying again.`);
+    }
+    if (Date.now() > deadline) throw new Error("Timed out waiting for Flow to finish the extension. Check the clip in Flow before trying again: it may still finish and be charged.");
+  }
+  job.progress = undefined;
+  const after = await total();
+  const secs = (t?: number[]) => (t ? t[0] * 60 + t[1] : NaN);
+  if (before && after && !(secs(after) > secs(before))) {
+    const failure = (await page.locator("main").first().innerText()).split("\n").find((l) => FAILURE_TEXT.test(l));
+    await page.getByRole("button", { name: "Back button to go to previous page" }).click().catch(() => {});
+    throw new Error(`Flow finished but the clip did not get longer (still ${secs(before)} s)${failure ? `: ${failure.slice(0, 300)}` : ""}.`);
+  }
+
+  await page.getByRole("button", { name: "Back button to go to previous page" }).click();
+  await pause(page, 2500);
+  mkdirSync(s.output_dir, { recursive: true });
+  return downloadAsset(found.name, join(s.output_dir, s.file_stem), s.download_quality ?? "original");
+}
+
 // The agent session panel hides the composer, so a toggle attempted underneath it does nothing at all. Leaving agent
 // mode on then breaks the NEXT job, which expects the plain composer - a free character build failed that way. So this
 // confirms the toggle actually landed rather than assuming the click worked.
@@ -1687,6 +1818,7 @@ async function setAgentMode(page: Page, on: boolean): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     await clearBackdrops(page);
     await closeAgentSettings(page);
+    await closeAgentPanel(page);
     if (((await agent.getAttribute("aria-pressed").catch(() => null)) === "true") === on) return;
     await agent.click({ timeout: 8000 }).catch((err: Error) => {
       const lines = err.message.split("\n").map((l) => l.trim());
@@ -1739,6 +1871,7 @@ async function closeAgentSession(page: Page): Promise<void> {
     await page.getByRole("button", { name: "Close", exact: true }).click();
     await pause(page, 1000);
   }
+  await closeAgentPanel(page);
   const clear = page.getByRole("button", { name: "Clear prompt" });
   if (await clear.isVisible().catch(() => false)) await clear.click();
   else {
