@@ -340,6 +340,24 @@ async function pickRadio(page: Page, name: string | RegExp): Promise<void> {
   }
 }
 
+// Since 2026-12 the image settings show the aspect ratio as a dropdown ("Aspect ratio: 9:16") whose options are
+// menuitemradios named "16:9 Widescreen"; the older radio row is still tried first, for layouts that keep it.
+async function pickAspect(page: Page, ratio: string): Promise<void> {
+  if (await page.getByRole("radio", { name: ratio, exact: true }).first().isVisible().catch(() => false)) return pickRadio(page, ratio);
+  const button = page.getByRole("button", { name: /^Aspect ratio/ });
+  if (!(await button.isVisible().catch(() => false))) await openSettings(page).catch(() => undefined);
+  if (!(await button.isVisible().catch(() => false))) return pickRadio(page, ratio);
+  if ((await button.getAttribute("aria-label"))?.trim().endsWith(` ${ratio}`)) return;
+  await button.click();
+  const item = page.getByRole("menuitemradio", { name: new RegExp(`^${escapeRe(ratio)}\\b`) }).first();
+  if (!(await item.waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false))) {
+    await page.keyboard.press("Escape");
+    throw new Error(`Flow has no "${ratio}" aspect ratio for the current mode/model.`);
+  }
+  await item.click();
+  await pause(page, 500);
+}
+
 // Image jobs use the newest Nano Banana unless another model is named (the user's call, 2026-10-13: "should always
 // default to latest"). The menu then held Nano Banana Pro, 2 Lite and 2.1 - the plain "Nano Banana 2" was gone, and
 // asking for it by name picked whichever came first. The newest is the highest version number that is not a Lite model,
@@ -400,7 +418,7 @@ async function applySettings(page: Page, job: Job): Promise<number> {
   await openSettings(page);
   await pickRadio(page, s.type === "image" ? "Image" : "Video");
   if (s.type === "video") await pickRadio(page, framesMode ? "Frames" : "Ingredients");
-  if (s.aspect_ratio) await pickRadio(page, s.aspect_ratio);
+  if (s.aspect_ratio) await pickAspect(page, s.aspect_ratio);
   const model = s.type === "image" && LEGACY_IMAGE_MODEL.test(s.model ?? "") ? LATEST_IMAGE_MODEL : s.model;
   if (model) await pickModel(page, model);
   if (s.type === "video" && s.resolution) await pickRadio(page, new RegExp(`^${s.resolution}`));
@@ -810,7 +828,7 @@ export async function runGeneration(job: Job): Promise<string[]> {
   const s = job.params;
 
   await ensureProjectGrid(page);
-  const agent = page.getByRole("button", { name: "Agent", exact: true });
+  const agent = page.getByRole("button", { name: /^(Flow )?Agent$/ });
   if ((await agent.getAttribute("aria-pressed")) === "true") await agent.click();
   const clear = page.getByRole("button", { name: "Clear prompt" });
   if (await clear.isVisible().catch(() => false)) await clear.click();
@@ -1350,7 +1368,7 @@ export async function runEdit(job: Job): Promise<string[]> {
 // mode on then breaks the NEXT job, which expects the plain composer - a free character build failed that way. So this
 // confirms the toggle actually landed rather than assuming the click worked.
 async function setAgentMode(page: Page, on: boolean): Promise<void> {
-  const agent = page.getByRole("button", { name: "Agent", exact: true });
+  const agent = page.getByRole("button", { name: /^(Flow )?Agent$/ });
   // Playwright says why a click did not land ("<div ...> intercepts pointer events", "element is not visible"); keep
   // that, so a failure names what was in the way instead of guessing.
   let why = "";
