@@ -25,12 +25,12 @@ OmniFlow (lingoflow.pro/omniflow), using subscription credits instead of the API
 ## Flow UI map (verified 2026-09-19, flow.google.com, Pro plan)
 
 - Flow lives at `flow.google.com/project/<uuid>`; signed-out redirects to `/about`.
-- Composer: prompt box is `.ProseMirror`; Enter submits. Buttons by accessible name: `Agent` (toggle,
+- Composer: prompt box is `.ProseMirror`; Enter submits. Buttons by accessible name: `Flow Agent` (was `Agent` until 2026-11; toggle,
   must be off: agent mode is conversational and asks for confirmation), `Settings trigger`,
   `Start generation`, `Add ingredients to the prompt box`, `Clear prompt`; Frames mode adds `Start` / `End`.
 - Settings popover (radios): Image|Video · Frames|Ingredients (video) · aspect (video 16:9, 9:16; image
   also 4:3, 1:1, 3:4) · `Select model family` menu · 360p|720p and 4s|6s|8s|10s (Omni only) · x1–x4 ·
-  live quote as a link "<N> credits". The trigger click sometimes does not open it: retry.
+  images since 2026-12: aspect is a dropdown button `Aspect ratio: <r>` with menuitemradios `16:9 Widescreen` etc. · live quote as a link "<N> credits". The trigger click sometimes does not open it: retry.
 - Models/cost x1: Omni 1.1 Flash 7 (4s) / 12 (8s) · Veo 3.1 Lite 10 · Fast 20 · Quality 100 · images 0.
 - Upload: `Add media menu` → `Upload` fires a filechooser; asset name = file name, so we upload as
   `fm-<jobid>-<label>.ext`. Pickers (`Start`, `End`, ingredients) show listbox `Asset list`; clicking an
