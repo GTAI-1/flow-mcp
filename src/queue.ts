@@ -6,7 +6,7 @@ export interface SceneParams {
   prompt: string;
   type: "video" | "image";
   max_credits: number;
-  duration?: 4 | 6 | 8 | 10;
+  duration?: number;
   resolution?: "360p" | "720p";
   model?: string;
   aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
@@ -18,6 +18,8 @@ export interface SceneParams {
   chain_from?: string;
   reference_from?: string;
   edit_asset?: string;
+  // Title of a video in the Flow project to lengthen with Flow's Extend; `duration` is the seconds to add (3-10).
+  extend_asset?: string;
   agent_scenes?: string[];
   // The scene number each agent scene is saved as. A retry of scenes 7 and 12 keeps scene-07 and scene-12; without it
   // the numbers run on from file_stem.
