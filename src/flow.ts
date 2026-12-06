@@ -337,6 +337,25 @@ async function openSettings(page: Page): Promise<void> {
   if (!(await probe.isVisible().catch(() => false))) throw new Error("Could not open Flow's generation settings popover.");
 }
 
+// Flow moved the aspect ratio from a row of radios into an "Aspect ratio: 16:9" menu button (seen 2026-12-06), with
+// items like "9:16 Stories". Use the radio when there is one, else open the menu and pick the item that starts with it.
+async function pickAspect(page: Page, scope: Locator | Page, aspect: string): Promise<void> {
+  const radio = scope.getByRole("radio", { name: aspect, exact: true }).first();
+  if (await radio.isVisible().catch(() => false)) {
+    if (!(await radio.isChecked())) { await radio.click(); await pause(page, 500); }
+    return;
+  }
+  const btn = scope.getByRole("button", { name: /^Aspect ratio/ }).first();
+  if (!(await btn.isVisible().catch(() => false))) throw new Error(`Flow has no "${aspect}" option for the current mode/model.`);
+  if ((await btn.getAttribute("aria-label"))?.trim().endsWith(` ${aspect}`)) return;
+  await btn.click();
+  const item = page.getByRole("menuitemradio", { name: new RegExp(`^${aspect}(\\s|$)`) }).first();
+  await item.waitFor({ state: "visible", timeout: 5000 }).catch(() => undefined);
+  if (!(await item.isVisible().catch(() => false))) { await page.keyboard.press("Escape"); throw new Error(`Flow has no "${aspect}" option for the current mode/model.`); }
+  await item.click();
+  await pause(page, 500);
+}
+
 async function pickRadio(page: Page, name: string | RegExp): Promise<void> {
   const radio = page.getByRole("radio", { name, exact: typeof name === "string" }).first();
   // The Escape that closes the model menu when no model change is needed can close the whole settings popover with
@@ -432,7 +451,7 @@ async function applySettings(page: Page, job: Job): Promise<number> {
   await openSettings(page);
   await pickRadio(page, s.type === "image" ? "Image" : "Video");
   if (s.type === "video") await pickRadio(page, framesMode ? "Frames" : "Ingredients");
-  if (s.aspect_ratio) await pickRadio(page, s.aspect_ratio);
+  if (s.aspect_ratio) await pickAspect(page, page, s.aspect_ratio);
   const model = s.type === "image" && LEGACY_IMAGE_MODEL.test(s.model ?? "") ? LATEST_IMAGE_MODEL : s.model;
   if (model) await pickModel(page, model);
   if (s.type === "video" && s.resolution) await pickRadio(page, new RegExp(`^${s.resolution}`));
@@ -1849,7 +1868,7 @@ async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAs
         await defaults.click();
         await page.getByRole("heading", { name: "Image defaults" }).waitFor({ state: "visible", timeout: 8000 });
       }
-      await panel.getByRole("radio", { name: imageAspect, exact: true }).first().click();
+      await pickAspect(page, panel, imageAspect);
       await panel.getByRole("radio", { name: "x1", exact: true }).first().click();
       await pickAgentImageModel(page);
     }
