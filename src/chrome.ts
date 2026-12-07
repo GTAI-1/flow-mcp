@@ -82,7 +82,10 @@ export async function getFlowPage(): Promise<Page> {
   const b = await getBrowser();
   const context = b.contexts()[0];
   if (!context) throw new Error("Chrome has no browser context; restart the Flow Chrome window.");
-  const existing = context.pages().find((p) => FLOW_HOSTS.test(p.url()));
+  // FLOW_MCP_TAB (part of an address) makes a test copy drive its own tab and never the shared Flow window.
+  const only = process.env.FLOW_MCP_TAB;
+  const existing = context.pages().find((p) => FLOW_HOSTS.test(p.url()) && (!only || p.url().includes(only)));
+  if (only && !existing) throw new Error(`No Flow tab whose address contains "${only}" (FLOW_MCP_TAB).`);
   if (existing) {
     await ensureEnglish(existing);
     return existing;

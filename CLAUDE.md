@@ -772,3 +772,38 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   text-to-speech price because Flow makes no audio on its own; voices work only inside video generations.
 - NEVER TOUCH THE OPEN FLOW WINDOW JUST TO LOOK SOMETHING UP (2026-12-02): it is shared by every chat and app. Read
   Google's help pages instead.
+- DESKTOP FILES (2026-12-06): another app's agent batch failed with "EPERM: operation not permitted, copyfile
+  '~/Desktop/.../style_ref.png' -> '/tmp/flow-mcp-.../fm-...png'": the owner process (Claude Desktop's own
+  flow-mcp) may not read the folders macOS protects per app. uploadAsset now goes through stageCopy (copyfile, then a
+  plain read, then an error saying to copy the file outside Desktop/Documents/Downloads), and RemoteCore copies any
+  first_frame/last_frame/reference_images/image under those folders into HOME_DIR/uploads/ho-* (one copy per file per
+  call, pruned after 7 days) before handing the job to the owner. Tested with a locked file and the real Desktop
+  reference. Not yet seen live in the owner, which still runs the Dec 4 code.
+- DEC 2026 FLOW UPDATE (mapped live 2026-12-06 in a separate tab on a test project, the user's window untouched,
+  0 credits). Changelog "Side-by-side Tools and more aspect ratios for image generation", 12/4/2026.
+  1. "WHAT'S NEW" POPUP = the real cause of another app's six failed image jobs ("waiting for Settings trigger"). After an
+     update Flow opens dialog "What's new" (`flow-change-log-modal`, backdrop "blurred-backdrop") over the project ONCE:
+     an iframe of slides (gstatic .../flow/changelogs/<id>.html; `Next`/`Back` are labels with role=button over
+     `.page-radio` inputs, and it posts {type:"changelog-slide", slideIndex, totalSlides} to the page). Escape and the
+     backdrop do nothing and `Get started` stays DISABLED until the last slide has been shown; `View all changelogs`
+     closes it but leaves for /changelogs (which is where the user's window ended up). dismissOverlays now calls
+     closeWhatsNew: Next until Get started enables, press it (0.8 s, verified on the popup reopened from /changelogs);
+     else View all changelogs and load the project again; else a plain-words error.
+  2. IMAGE ASPECT IS A MENU NOW, in the composer AND in the agent's Image defaults: button "Aspect ratio: 16:9" opens
+     menuitemradio items "8:1 Wide banner", "4:1 Panoramic", "21:9 Cinematic", "16:9 Widescreen", "3:2 Photo",
+     "4:3 TV", "5:4 Print", "1:8 Skyscraper", "1:4 Tall banner", "9:16 Stories", "2:3 Poster", "3:4 Portrait",
+     "4:5 Social", "1:1 Profile"; picking one closes only the menu. The old radio lookup would have failed every image
+     job with a ratio. pickAspect handles both places; video mode still has radios 16:9 / 9:16.
+  3. The nine NEW ratios are Nano Banana 2.1 only: picking one switches Pro or 2 Lite to 2.1 and REMOVES the model menu
+     ("Select model family"), so pickModel accepts that for the default model and core refuses a named other model
+     with a new ratio up front. Measured: 21:9 = 1584x672, 4:5 = 928x1152, agent 3:2 = 1264x848 (3 of 3 from the agent).
+  4. TOOLS: left menu "Tools" -> /project/<id>/tools (library: Image Editor, Mockup, Shot Explorer...); a Tool opens
+     full screen at /project/<id>/tool/<uuid>?mode=APP (`Dock to side panel`, `Done`, `Back`) or docked beside the grid
+     at ?tool=<uuid> (`Close tool panel`, `Expand to fullscreen`, `Reset tool and clear media`). Docked, the composer and
+     its Settings trigger stay usable, but the Tool's "Tool Builder" prompt box stays mounted in `flow-applet-keep-alive`,
+     so a bare ".ProseMirror" matched TWO boxes (typePrompt would have hit a strict-mode error). composerBox() =
+     "flow-project-page flow-prompt-box .ProseMirror". A reload does not bring a docked Tool back. A Tool opened in a
+     project gets a left-menu entry (More options -> `Remove`, which asks "This will clear your saved data and reset all
+     settings" -> `Reset`); localStorage keys flow-opened-applet-ids (per project) and flow-docked-applet-ids.
+  5. FLOW_MCP_TAB=<part of an address> pins a test copy to its own tab, so tests never touch the shared Flow window
+     (getFlowPage otherwise takes the FIRST Flow tab, which is the user's).

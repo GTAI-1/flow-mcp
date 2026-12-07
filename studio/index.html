@@ -223,7 +223,7 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
         <div class="card">
           <label class="f">Project folder</label><input type="text" id="f_project" placeholder="MyFilm">
           <div class="grid2">
-            <div><label class="f">Frame</label><div class="seg" data-seg="f_aspect"></div></div>
+            <div><label class="f">Frame</label><select id="f_aspect"></select></div>
             <div><label class="f">Takes per frame</label><div class="seg" data-seg="f_variants"></div></div>
           </div>
           <label class="f">Engine</label><div class="seg" data-seg="f_engine"></div>
@@ -491,8 +491,10 @@ addEventListener("hashchange", () => { const t = hashTab(); if (t) showTab(t); }
 /* ---------- segmented controls ---------- */
 // Omni 1.2 takes any second from 3 to 15; these are the useful steps. Off for Veo, which has no length setting.
 const DURATIONS = [4, 6, 8, 10, 12, 15];
+// Flow's 14 image shapes (December 2026), named as Flow names them. All but the first five are Nano Banana 2.1 only,
+// which is the model stills use anyway.
+const FRAME_SHAPES = [["16:9", "Widescreen"], ["9:16", "Stories"], ["1:1", "Profile"], ["4:3", "TV"], ["3:4", "Portrait"], ["3:2", "Photo"], ["2:3", "Poster"], ["5:4", "Print"], ["4:5", "Social"], ["21:9", "Cinematic"], ["4:1", "Panoramic"], ["1:4", "Tall banner"], ["8:1", "Wide banner"], ["1:8", "Skyscraper"]];
 const SEGS = {
-  f_aspect: { get: () => S.frames.aspect, set: (v) => (S.frames.aspect = v), opts: ["16:9", "9:16", "1:1", "4:3", "3:4"] },
   f_variants: { get: () => S.frames.variants, set: (v) => (S.frames.variants = +v), opts: [1, 2, 3, 4] },
   f_engine: { get: () => S.frames.engine, set: (v) => (S.frames.engine = v), opts: ["exact", "agent"], labels: { exact: "One by one", agent: "Flow agent · all at once" } },
   s_aspect: { get: () => S.shots.aspect, set: (v) => (S.shots.aspect = v), opts: ["16:9", "9:16"] },
@@ -1193,6 +1195,7 @@ async function poll(detailed = false) {
 function renderAll() {
   for (const [id, val] of [["f_project", S.frames.project], ["s_project", S.shots.project], ["n_project", S.narrate.project], ["c_project", S.cut.project], ["e_project", S.cut.project], ["l_project", S.cut.project]]) if ($("#" + id) && !$("#" + id).value) $("#" + id).value = val;
   $("#s_model").innerHTML = Object.keys(VIDEO_COST).map((m) => `<option ${m === S.shots.model ? "selected" : ""}>${m}</option>`).join("");
+  $("#f_aspect").innerHTML = FRAME_SHAPES.map(([r, name]) => `<option value="${r}" ${r === S.frames.aspect ? "selected" : ""}>${r} ${name}</option>`).join("");
   renderSegs(); renderScenes(); renderCast(); renderNarrate();
   const mus = $('[data-slot="music"]'), vo = $('[data-slot="voiceover"]');
   if (mus) mus.outerHTML = slotHtml("music", 0, S.cut.music, "Music track");
@@ -1203,6 +1206,7 @@ function renderAll() {
   estimate(); save();
 }
 $("#s_model").addEventListener("change", (e) => { S.shots.model = e.target.value; save(); renderAll(); });
+$("#f_aspect").addEventListener("change", (e) => { S.frames.aspect = e.target.value; save(); renderAll(); });
 for (const [id, path] of [["f_project", "frames"], ["s_project", "shots"], ["n_project", "narrate"], ["c_project", "cut"]])
   $("#" + id).addEventListener("input", (e) => { S[path].project = e.target.value; save(); });
 (async () => {

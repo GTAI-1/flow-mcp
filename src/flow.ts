@@ -43,10 +43,52 @@ export async function getFlowState(detailed = false): Promise<FlowState> {
 // Menus close on Escape; the account panel does not and needs its own close button.
 async function dismissOverlays(page: Page): Promise<void> {
   await leaveSideMenu(page);
+  await closeWhatsNew(page);
   await page.keyboard.press("Escape");
   const closePanel = page.getByRole("button", { name: "Close account panel" });
   if (await closePanel.isVisible().catch(() => false)) await closePanel.click({ timeout: 5000 }).catch(() => {});
   await clearBackdrops(page);
+}
+
+// Flow's "What's new" popup (mapped 2026-12-06 after every image job of another app failed on 'Settings trigger').
+// After an update Flow opens dialog "What's new" (`flow-change-log-modal`) over the project once: an iframe of slides
+// whose `Next` controls are labels with role=button, and below it `View all changelogs` (closes it and leaves the
+// project for /changelogs) and `Get started`. Escape and the blurred backdrop do nothing and `Get started` stays
+// disabled until the last slide has been shown, so the page behind it cannot be used and every step waits out its
+// timeout. This pages through the slides and presses Get started; if that never enables, View all changelogs closes
+// it and the project is loaded again.
+export async function closeWhatsNew(page: Page): Promise<boolean> {
+  const modal = page.locator("flow-change-log-modal");
+  if (!(await modal.count().catch(() => 0))) return false;
+  if (process.env.FLOW_MCP_DEBUG) console.error("[flow-mcp] closing Flow's What's new popup");
+  const start = modal.getByRole("button", { name: "Get started" });
+  const slides = modal.frameLocator("iframe");
+  for (let i = 0; i < 15 && !(await start.isEnabled().catch(() => false)); i++) {
+    const next = slides.getByRole("button", { name: "Next" }).locator("visible=true").first();
+    if (!(await next.count().catch(() => 0))) {
+      await pause(page, 700);
+      continue;
+    }
+    await next.click({ timeout: 3000 }).catch(() => {});
+    await pause(page, 600);
+  }
+  if (await start.isEnabled().catch(() => false)) {
+    await start.click({ timeout: 5000 }).catch(() => {});
+  } else {
+    const back = page.url();
+    const all = modal.getByRole("button", { name: "View all changelogs" });
+    if (await all.count()) {
+      await all.click({ timeout: 5000 }).catch(() => {});
+      await page.waitForURL(/\/changelogs/, { timeout: 10_000 }).catch(() => {});
+      await page.goto(inEnglish(back), { waitUntil: "domcontentloaded" });
+      await pause(page, 2500);
+    }
+  }
+  await modal.waitFor({ state: "detached", timeout: 8000 }).catch(() => {});
+  if (await modal.count().catch(() => 0)) {
+    throw new Error("Flow is showing its \"What's new\" popup and it would not close. Close it in the Flow window (page through it and press Get started), then try again.");
+  }
+  return true;
 }
 
 // Some of Flow's menus ignore Escape (the agent's model menu did, 2026-10-13), and the invisible backdrop behind an
@@ -351,6 +393,34 @@ async function pickRadio(page: Page, name: string | RegExp): Promise<void> {
   }
 }
 
+// Image aspect ratios moved into a menu (mapped 2026-12-06): the composer's image settings and the agent's "Image defaults"
+// both show a button "Aspect ratio: 16:9" that opens a menu of menuitemradio items named "<ratio> <name>" ("16:9
+// Widescreen", "1:8 Skyscraper"); picking one closes only the menu. Video mode still has radios "16:9" / "9:16".
+export const IMAGE_ASPECTS = ["21:9", "16:9", "4:3", "3:2", "5:4", "4:1", "8:1", "9:16", "3:4", "2:3", "4:5", "1:4", "1:8", "1:1"] as const;
+// Every image model makes these; the other nine are Nano Banana 2.1 only.
+export const CLASSIC_ASPECTS = ["16:9", "9:16", "4:3", "3:4", "1:1"];
+
+async function pickAspect(page: Page, ratio: string, scope?: Locator): Promise<void> {
+  const where = scope ?? page;
+  const button = where.getByRole("button", { name: /^Aspect ratio:/ }).first();
+  if (!(await button.isVisible().catch(() => false))) {
+    if (scope) throw new Error(`Flow's agent settings show no aspect ratio control (wanted ${ratio}).`);
+    return pickRadio(page, ratio);
+  }
+  const current = () => button.getAttribute("aria-label").then((l) => (l ?? "").replace(/^Aspect ratio:\s*/, "").trim());
+  if ((await current()) === ratio) return;
+  await button.click();
+  const item = page.getByRole("menuitemradio", { name: new RegExp(`^${ratio.replace(":", "\\:")}(\\s|$)`) }).first();
+  if (!(await item.waitFor({ state: "visible", timeout: 4000 }).then(() => true, () => false))) {
+    const offered = await page.getByRole("menuitemradio").allInnerTexts().catch(() => []);
+    await page.keyboard.press("Escape");
+    throw new Error(`Flow has no ${ratio} aspect ratio here. It offered: ${offered.map((t) => t.replace(/\s+/g, " ").trim()).join(", ")}`);
+  }
+  await item.click();
+  await pause(page, 500);
+  if ((await current()) !== ratio) throw new Error(`Flow did not switch the aspect ratio to ${ratio} (it shows ${await current()}).`);
+}
+
 // Image jobs use the newest Nano Banana unless another model is named (the user's call, 2026-10-13: "should always
 // default to latest"). The menu then held Nano Banana Pro, 2 Lite and 2.1 - the plain "Nano Banana 2" was gone, and
 // asking for it by name picked whichever came first. The newest is the highest version number that is not a Lite model,
@@ -373,6 +443,13 @@ export function newestNanoBanana(names: string[]): number {
 async function pickModel(page: Page, model: string): Promise<void> {
   const button = page.getByRole("button", { name: "Select model family" });
   const latest = model === LATEST_IMAGE_MODEL;
+  // The nine image ratios added in December (21:9, 3:2, 5:4, 4:1, 8:1, 2:3, 4:5, 1:4, 1:8) exist only on Nano Banana
+  // 2.1: picking one switches the model to 2.1 and removes the model menu (mapped 2026-12-06, Pro + 21:9 -> 2.1).
+  if (!(await button.isVisible().catch(() => false))) {
+    const shown = (await settingsTrigger(page).innerText().catch(() => "")).replace(/\s+/g, " ");
+    if (latest || shown.toLowerCase().includes(model.toLowerCase())) return;
+    throw new Error(`Flow offers no model choice with this aspect ratio (it uses ${shown.match(/Nano Banana [\w.]+/)?.[0] ?? "a fixed model"}), so "${model}" cannot be used.`);
+  }
   if (!latest && (await button.innerText()).toLowerCase().includes(model.toLowerCase())) return;
   await button.click();
   const items = page.getByRole("menuitem");
@@ -432,7 +509,7 @@ async function applySettings(page: Page, job: Job): Promise<number> {
   await openSettings(page);
   await pickRadio(page, s.type === "image" ? "Image" : "Video");
   if (s.type === "video") await pickRadio(page, framesMode ? "Frames" : "Ingredients");
-  if (s.aspect_ratio) await pickRadio(page, s.aspect_ratio);
+  if (s.aspect_ratio) await pickAspect(page, s.aspect_ratio);
   const model = s.type === "image" && LEGACY_IMAGE_MODEL.test(s.model ?? "") ? LATEST_IMAGE_MODEL : s.model;
   if (model) await pickModel(page, model);
   if (s.type === "video" && s.resolution) await pickRadio(page, new RegExp(`^${s.resolution}`));
@@ -462,6 +539,29 @@ async function waitForUpload(page: Page, name: string, timeoutMs: number): Promi
   await pause(page, 1000);
 }
 
+// Copies a file the caller named into our staging folder. On a Mac, Desktop, Documents and Downloads are protected
+// per app, and the process Claude Desktop starts may not read them (2026-12-06: a reference under ~/Desktop failed an
+// agent batch with "EPERM ... copyfile"). copyfile also copies extended attributes, so a plain read is tried before
+// giving up, and the error then says what to do instead of quoting the system call.
+export function stageCopy(file: string, dest: string): void {
+  try {
+    copyFileSync(file, dest);
+    return;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES") throw e;
+    try {
+      writeFileSync(dest, readFileSync(file));
+      return;
+    } catch {
+      throw new Error(
+        `The system will not let flow-mcp read ${file} (${code}). On a Mac, Desktop, Documents and Downloads are ` +
+          `protected for each app: copy the file to a folder outside them (for example ${join(homedir(), "flow-mcp-out")}) and pass that path.`,
+      );
+    }
+  }
+}
+
 // Uploads under a unique filename so the asset can be picked unambiguously afterwards.
 // "asset:<name>" refers to something already in the Flow project (image, video, character) and skips the upload.
 async function uploadAsset(page: Page, job: Job, file: string, label: string): Promise<string> {
@@ -469,7 +569,7 @@ async function uploadAsset(page: Page, job: Job, file: string, label: string): P
   if (!existsSync(file)) throw new Error(`File not found: ${file}`);
   const name = `fm-${job.id}-${label}${extname(file).toLowerCase()}`;
   const staged = join(mkdtempSync(join(tmpdir(), "flow-mcp-")), name);
-  copyFileSync(file, staged);
+  stageCopy(file, staged);
   await scrollToTop(page);
   await page.getByRole("button", { name: "Add media menu" }).click();
   const chooser = page.waitForEvent("filechooser", { timeout: 10_000 });
@@ -531,8 +631,13 @@ export async function attachAsset(page: Page, opener: Locator, assetName: string
   await pause(page, 500);
 }
 
+// The composer's prompt box. A Tool opened beside the grid keeps its own "Tool Builder" box alive in the page
+// (flow-applet-keep-alive, seen 2026-12-06), so a bare ".ProseMirror" can match two boxes; the composer is the one
+// inside the project page.
+const composerBox = (page: Page) => page.locator("flow-project-page flow-prompt-box .ProseMirror").first();
+
 async function typePrompt(page: Page, prompt: string): Promise<void> {
-  const box = page.locator(".ProseMirror");
+  const box = composerBox(page);
   await box.click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Delete");
@@ -1849,7 +1954,7 @@ async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAs
         await defaults.click();
         await page.getByRole("heading", { name: "Image defaults" }).waitFor({ state: "visible", timeout: 8000 });
       }
-      await panel.getByRole("radio", { name: imageAspect, exact: true }).first().click();
+      await pickAspect(page, imageAspect, panel);
       await panel.getByRole("radio", { name: "x1", exact: true }).first().click();
       await pickAgentImageModel(page);
     }
@@ -1875,7 +1980,7 @@ async function closeAgentSession(page: Page): Promise<void> {
   const clear = page.getByRole("button", { name: "Clear prompt" });
   if (await clear.isVisible().catch(() => false)) await clear.click();
   else {
-    await page.locator(".ProseMirror").first().click();
+    await composerBox(page).click();
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("Delete");
   }
@@ -2003,7 +2108,7 @@ async function agentRound(
     ? `${indexes.length} image(s) from the last batch failed to generate. Generate them again now, one image per scene`
     : `Generate exactly ${indexes.length} separate images, one image per scene, in scene order`;
   const ask = `${lead}. Images only, never video. ${aspect} aspect ratio. Do not ask questions, generate them now.${legend} ${script}`;
-  await page.locator(".ProseMirror").first().click();
+  await composerBox(page).click();
   await page.keyboard.insertText(ask);
   await pause(page, 800);
   const start = page.getByRole("button", { name: "Start generation" });
@@ -2062,7 +2167,7 @@ async function agentRound(
     await el.hover();
     await el.getByRole("button", { name: "Reuse prompt" }).click();
     await pause(page, 900);
-    prompts.push(await page.locator(".ProseMirror").first().innerText());
+    prompts.push(await composerBox(page).innerText());
   }
   await closeAgentSession(page);
 
