@@ -74,7 +74,17 @@ async function launchChrome(): Promise<void> {
 export async function getBrowser(): Promise<Browser> {
   if (browser?.isConnected()) return browser;
   if (!(await cdpUp())) await launchChrome();
-  browser = await chromium.connectOverCDP(CDP_URL);
+  try {
+    browser = await chromium.connectOverCDP(CDP_URL);
+  } catch (e) {
+    // On a Mac, Chrome keeps running after its last window is closed, and a new CDP connection then fails with
+    // "Browser context management is not supported" (seen 2026-12-07 when the Flow window had no tabs left).
+    // Opening one tab through DevTools' own endpoint brings a window back; then connect again.
+    if (!/context management is not supported/i.test(String(e))) throw e;
+    await fetch(`${CDP_URL}/json/new?${inEnglish(FLOW_URL)}`, { method: "PUT" }).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 2500));
+    browser = await chromium.connectOverCDP(CDP_URL);
+  }
   return browser;
 }
 

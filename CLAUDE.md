@@ -807,3 +807,8 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
      settings" -> `Reset`); localStorage keys flow-opened-applet-ids (per project) and flow-docked-applet-ids.
   5. FLOW_MCP_TAB=<part of an address> pins a test copy to its own tab, so tests never touch the shared Flow window
      (getFlowPage otherwise takes the FIRST Flow tab, which is the user's).
+- NO TABS LEFT (2026-12-07): when the Flow Chrome's last tab is closed, Chrome keeps running windowless and every new
+  connectOverCDP fails with "Browser context management is not supported" (Browser.setDownloadBehavior). getBrowser now
+  opens a Flow tab with PUT <cdp>/json/new?<flow url> and connects again; the same call by hand brought the window back.
+  Trashing test images: a collection's tile menu offers "Move all contents to trash", which also DELETES the collection
+  for good ("This action cannot be undone"); trash the images one by one from inside the collection instead.
