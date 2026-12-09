@@ -12,7 +12,7 @@ export const PLAYBOOK = {
   models: {
     "Omni 1.2 Flash": "Flow's default video model since 2026-11-21: better character and scene consistency, fewer jump cuts. Any length from 3 to 15 s. 720p costs 3 credits a second up to 10 s, then 6 a second (4 s = 12, 8 s = 24, 10 s = 30, 15 s = 60); 360p costs a third of that (10 s = 10, 15 s = 20). Size each clip to its words: past 10 s every second costs double. A 10 s clip is above the default max_credits of 25, so raise it (with the user's OK) or use 360p for drafts.",
     "Veo 3.1 - Lite": "10 credits, fixed 8s.",
-    "Nano Banana (newest, 2.1 today)": "Images, 0 credits; picked automatically for images. Use it to make keyframes and product stills before spending on video. Pro and 2 Lite are also 0 credits, when named.",
+    "Nano Banana (newest, 3 since 2026-12-08)": "Images, 0 credits; picked automatically for images, drawn at 2k. Use it to make keyframes and product stills before spending on video. 2.1 and 2 Lite are also 0 credits, when named; Nano Banana Pro leaves Flow on 2026-12-22.",
   },
   prompt_order: "subject and action -> shot size and camera move -> location -> visual style -> lighting -> sound/dialogue",
   prompt_rules: [
@@ -23,7 +23,7 @@ export const PLAYBOOK = {
     "Put every spoken line INSIDE the second-by-second timeline, at the moment it is said, and spell out its order against the actions ('0.0-1.2 s: she says \"Watch this.\" with her hands still; 1.2-2.5 s: only after saying it, she taps the lamp'). A separate DIALOGUE block lets the model choose the order, and it did: she tapped the lamp first, then said \"Watch this.\"",
     "Decide how clips join before writing them: continue from the previous clip's last frame (one continuous take: she must move into each new position on screen) or a deliberate jump cut to a new setup. Say which to the user; an unexplained new position looks like a mistake.",
     "For 9:16 social video set aspect_ratio on every scene.",
-    "Images come in 14 shapes: 16:9, 9:16, 4:3, 3:4 and 1:1 on every image model, plus 21:9, 3:2, 2:3, 5:4, 4:5, 4:1, 1:4, 8:1 and 1:8 on Nano Banana 2.1 only (the default). Video stays 16:9 or 9:16, so make stills for a clip in the clip's shape.",
+    "Images come in 14 shapes: 16:9, 9:16, 4:3, 3:4 and 1:1 on every image model, plus 21:9, 3:2, 2:3, 5:4, 4:5, 4:1, 1:4, 8:1 and 1:8 on Nano Banana 3 (the default) and 2.1. Video stays 16:9 or 9:16, so make stills for a clip in the clip's shape.",
     "Give every clip ONE specific action with a beginning and an end (a switch clicked off, one leap, one decisive pull), with the character's face in frame. A continuous activity ('working a knot', 'wandering') makes the model loop aimless fidgeting for the whole clip.",
     "A sip through a CLEAR straw comes back with the straw empty: the model never moves liquid up it, and viewers notice. Give the drink an opaque straw (a matte paper or solid-coloured straw) so nothing has to be seen rising, or have the person drink from the rim. State it in the prompt AND the still, and look at the straw frame by frame before showing the clip.",
     "Never have a product turned end over end or upside down and back (a bottle, can, phone, tube). Halfway through the turn the model loses which end is which and the cap jumps to the other end: a KOVA bottle flipped for a leak test came back with its lid on the wrong side. Keep the product's orientation fixed ('the lid stays at the top in every frame') and show the claim another way.",

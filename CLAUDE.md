@@ -812,3 +812,16 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   opens a Flow tab with PUT <cdp>/json/new?<flow url> and connects again; the same call by hand brought the window back.
   Trashing test images: a collection's tile menu offers "Move all contents to trash", which also DELETES the collection
   for good ("This action cannot be undone"); trash the images one by one from inside the collection instead.
+- NANO BANANA 3 (mapped live 2026-12-08 in a separate tab, 0 credits). The composer's model menu now reads
+  "🍌 Nano Banana Pro Leaving Dec 22", "🍌 Nano Banana 2 Lite", "🍌 Nano Banana 2.1", "🍌 Nano Banana 3"; newestNanoBanana
+  picks 3 with no code change. Nano Banana 3: 0 credits at x1-x4, all 14 shapes, and its model menu STAYS with the new
+  shapes (on 2.1 a new shape hides the menu; on Pro/2 Lite it switches to 2.1). It adds radios "1k" / "2k" (2k by
+  default; not driven) and the Thinking level. applySettings now picks the model BEFORE the shape, or a 2.1 project
+  asked for 21:9 would lose the model menu and stay on 2.1. Verified: composer set to 2.1, a 21:9 job with no model
+  -> switched to 3 and saved 3061x1312 (2.1 gave 1584x672).
+  AGENT MODEL WAS NEVER SWITCHED: the agent's "Model" radios are bare <input>s named by their <label>, so
+  pickAgentImageModel read empty names and silently left the agent on its old model; a click on the input itself also
+  times out. It now reads names from the group's ariaSnapshot and clicks the label text, model before shape. Verified:
+  agent set to 2.1, a 4:5 batch -> agent switched to 3, images 1817x2272 (2.1 gave 928x1152), 3 of 3 in order.
+  The user's Flow tab disappeared during testing on 2026-12-07 AND 2026-12-08 (no MCP code closes tabs); both times
+  it was reopened on Flow's home page with PUT <cdp>/json/new.

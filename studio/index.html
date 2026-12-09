@@ -491,7 +491,7 @@ addEventListener("hashchange", () => { const t = hashTab(); if (t) showTab(t); }
 /* ---------- segmented controls ---------- */
 // Omni 1.2 takes any second from 3 to 15; these are the useful steps. Off for Veo, which has no length setting.
 const DURATIONS = [4, 6, 8, 10, 12, 15];
-// Flow's 14 image shapes (December 2026), named as Flow names them. All but the first five are Nano Banana 2.1 only,
+// Flow's 14 image shapes (December 2026), named as Flow names them. All but the first five need Nano Banana 3 (the default) or 2.1,
 // which is the model stills use anyway.
 const FRAME_SHAPES = [["16:9", "Widescreen"], ["9:16", "Stories"], ["1:1", "Profile"], ["4:3", "TV"], ["3:4", "Portrait"], ["3:2", "Photo"], ["2:3", "Poster"], ["5:4", "Print"], ["4:5", "Social"], ["21:9", "Cinematic"], ["4:1", "Panoramic"], ["1:4", "Tall banner"], ["8:1", "Wide banner"], ["1:8", "Skyscraper"]];
 const SEGS = {

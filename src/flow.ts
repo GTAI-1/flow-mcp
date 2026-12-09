@@ -108,11 +108,17 @@ const agentToggle = (page: Page) => page.getByRole("button", { name: /^(Flow )?A
 // The agent's own image model, set to the newest Nano Banana like single images. Best effort: a batch never fails over it.
 // Since 2026-11-21 it is a radio group "Model" inside the "Image defaults" sub-panel (radios "🍌 Nano Banana 2.1" ...).
 async function pickAgentImageModel(page: Page): Promise<void> {
-  const radios = page.locator("flow-agent-panel").getByRole("radiogroup", { name: "Model" }).getByRole("radio");
+  const group = page.locator("flow-agent-panel").getByRole("radiogroup", { name: "Model" });
+  const radios = group.getByRole("radio");
   if (!(await radios.first().isVisible().catch(() => false))) return;
-  const names = (await radios.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? e.textContent ?? ""))).map((t) => t.replace(/\s+/g, " ").trim());
-  const index = newestNanoBanana(names);
-  if (index >= 0 && !(await radios.nth(index).isChecked().catch(() => true))) await radios.nth(index).click({ timeout: 4000 }).catch(() => {});
+  // The radios are bare <input>s named by their <label>: no aria-label, no text of their own, so reading attributes gave
+  // empty names and the agent silently stayed on its old model (found 2026-12-08 when Nano Banana 3 arrived). The
+  // accessibility snapshot carries the computed names, in the same order as the radios.
+  const names = [...(await group.ariaSnapshot()).matchAll(/- radio "((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\s+/g, " ").trim());
+  const index = names.length === (await radios.count()) ? newestNanoBanana(names) : -1;
+  if (index < 0 || (await radios.nth(index).isChecked().catch(() => true))) return;
+  // A click on the <input> itself times out (its label takes the pointer); the label's own text is what a person clicks.
+  await group.getByText(names[index], { exact: true }).first().click({ timeout: 4000 }).catch(() => radios.nth(index).click({ timeout: 2000, force: true }).catch(() => {}));
   await pause(page, 400);
 }
 
@@ -397,12 +403,15 @@ async function pickRadio(page: Page, name: string | RegExp): Promise<void> {
 // both show a button "Aspect ratio: 16:9" that opens a menu of menuitemradio items named "<ratio> <name>" ("16:9
 // Widescreen", "1:8 Skyscraper"); picking one closes only the menu. Video mode still has radios "16:9" / "9:16".
 export const IMAGE_ASPECTS = ["21:9", "16:9", "4:3", "3:2", "5:4", "4:1", "8:1", "9:16", "3:4", "2:3", "4:5", "1:4", "1:8", "1:1"] as const;
-// Every image model makes these; the other nine are Nano Banana 2.1 only.
+// Every image model makes these. The other nine come from Nano Banana 3 and 2.1 only: on Pro or 2 Lite, picking one
+// switches the model to 2.1 (and on 2.1 the model menu then disappears).
 export const CLASSIC_ASPECTS = ["16:9", "9:16", "4:3", "3:4", "1:1"];
 
 async function pickAspect(page: Page, ratio: string, scope?: Locator): Promise<void> {
   const where = scope ?? page;
   const button = where.getByRole("button", { name: /^Aspect ratio:/ }).first();
+  // The model menu's Escape can close the whole settings popover; open it again before deciding there is no menu.
+  if (!scope && !(await button.isVisible().catch(() => false))) await openSettings(page).catch(() => undefined);
   if (!(await button.isVisible().catch(() => false))) {
     if (scope) throw new Error(`Flow's agent settings show no aspect ratio control (wanted ${ratio}).`);
     return pickRadio(page, ratio);
@@ -443,8 +452,8 @@ export function newestNanoBanana(names: string[]): number {
 async function pickModel(page: Page, model: string): Promise<void> {
   const button = page.getByRole("button", { name: "Select model family" });
   const latest = model === LATEST_IMAGE_MODEL;
-  // The nine image ratios added in December (21:9, 3:2, 5:4, 4:1, 8:1, 2:3, 4:5, 1:4, 1:8) exist only on Nano Banana
-  // 2.1: picking one switches the model to 2.1 and removes the model menu (mapped 2026-12-06, Pro + 21:9 -> 2.1).
+  // The nine image ratios added in December (21:9, 3:2, 5:4, 4:1, 8:1, 2:3, 4:5, 1:4, 1:8): on 2.1 picking one removes
+  // the model menu, and Pro or 2 Lite switch to 2.1 (mapped 2026-12-06). Nano Banana 3 keeps its menu with all 14.
   if (!(await button.isVisible().catch(() => false))) {
     const shown = (await settingsTrigger(page).innerText().catch(() => "")).replace(/\s+/g, " ");
     if (latest || shown.toLowerCase().includes(model.toLowerCase())) return;
@@ -509,9 +518,11 @@ async function applySettings(page: Page, job: Job): Promise<number> {
   await openSettings(page);
   await pickRadio(page, s.type === "image" ? "Image" : "Video");
   if (s.type === "video") await pickRadio(page, framesMode ? "Frames" : "Ingredients");
-  if (s.aspect_ratio) await pickAspect(page, s.aspect_ratio);
+  // Model before shape: on Nano Banana 2.1 a new shape (21:9 ...) hides the model menu, which would leave a job on 2.1
+  // when the newest (Nano Banana 3 since 2026-12-08) keeps every shape and its menu.
   const model = s.type === "image" && LEGACY_IMAGE_MODEL.test(s.model ?? "") ? LATEST_IMAGE_MODEL : s.model;
   if (model) await pickModel(page, model);
+  if (s.aspect_ratio) await pickAspect(page, s.aspect_ratio);
   if (s.type === "video" && s.resolution) await pickRadio(page, new RegExp(`^${s.resolution}`));
   if (s.type === "video" && s.duration) await pickDuration(page, s.duration);
   await pickRadio(page, `x${s.variants ?? 1}`);
@@ -1954,9 +1965,10 @@ async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAs
         await defaults.click();
         await page.getByRole("heading", { name: "Image defaults" }).waitFor({ state: "visible", timeout: 8000 });
       }
+      // Model first: on 2.1 a new shape could hide the model choice, as it does in the composer.
+      await pickAgentImageModel(page);
       await pickAspect(page, imageAspect, panel);
       await panel.getByRole("radio", { name: "x1", exact: true }).first().click();
-      await pickAgentImageModel(page);
     }
     await pause(page, 300);
     // The old panel had a Save button; the new one saves as you go.
