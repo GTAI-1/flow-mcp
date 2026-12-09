@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { renameSync } from "./move.js";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 
