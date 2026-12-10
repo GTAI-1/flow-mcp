@@ -105,9 +105,9 @@ async function clearBackdrops(page: Page): Promise<void> {
 // The agent's switch was renamed "Agent" -> "Flow Agent" (seen 2026-11-21); either name, and nothing else, is it.
 const agentToggle = (page: Page) => page.getByRole("button", { name: /^(Flow )?Agent$/ });
 
-// The agent's own image model, set to the newest Nano Banana like single images. Best effort: a batch never fails over it.
+// The agent's own image model, set to the requested model or the newest Nano Banana by default. Best effort: a batch never fails over it.
 // Since 2026-11-21 it is a radio group "Model" inside the "Image defaults" sub-panel (radios "🍌 Nano Banana 2.1" ...).
-async function pickAgentImageModel(page: Page): Promise<void> {
+async function pickAgentImageModel(page: Page, model?: string): Promise<void> {
   const group = page.locator("flow-agent-panel").getByRole("radiogroup", { name: "Model" });
   const radios = group.getByRole("radio");
   if (!(await radios.first().isVisible().catch(() => false))) return;
@@ -115,7 +115,13 @@ async function pickAgentImageModel(page: Page): Promise<void> {
   // empty names and the agent silently stayed on its old model (found 2026-12-08 when Nano Banana 3 arrived). The
   // accessibility snapshot carries the computed names, in the same order as the radios.
   const names = [...(await group.ariaSnapshot()).matchAll(/- radio "((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\s+/g, " ").trim());
-  const index = names.length === (await radios.count()) ? newestNanoBanana(names) : -1;
+  const want = model?.trim().toLowerCase();
+  const index =
+    names.length === (await radios.count())
+      ? want
+        ? names.findIndex((n) => n.toLowerCase().includes(want))
+        : newestNanoBanana(names)
+      : -1;
   if (index < 0 || (await radios.nth(index).isChecked().catch(() => true))) return;
   // A click on the <input> itself times out (its label takes the pointer); the label's own text is what a person clicks.
   await group.getByText(names[index], { exact: true }).first().click({ timeout: 4000 }).catch(() => radios.nth(index).click({ timeout: 2000, force: true }).catch(() => {}));
@@ -1948,7 +1954,7 @@ async function setAgentMode(page: Page, on: boolean): Promise<void> {
 }
 
 // "Never" lets the agent generate without asking; it is switched back to "Always" as soon as the batch ends.
-async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAspect?: string): Promise<void> {
+async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAspect?: string, imageModel?: string): Promise<void> {
   // Scoped to the prompt box: Flow added a second "Settings" button to the top bar ("View settings", seen 2026-10-13),
   // and an unscoped lookup matched both and failed every agent batch.
   // Renamed "Settings" -> "Agent settings" on 2026-11-21; either name works.
@@ -1966,7 +1972,7 @@ async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAs
         await page.getByRole("heading", { name: "Image defaults" }).waitFor({ state: "visible", timeout: 8000 });
       }
       // Model first: on 2.1 a new shape could hide the model choice, as it does in the composer.
-      await pickAgentImageModel(page);
+      await pickAgentImageModel(page, imageModel);
       await pickAspect(page, imageAspect, panel);
       await panel.getByRole("radio", { name: "x1", exact: true }).first().click();
     }
@@ -2371,7 +2377,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
     step(job, "switching Agent mode on");
     await setAgentMode(page, true);
     step(job, "setting the agent to generate without asking");
-    await setAgentSettings(page, "Never", s.aspect_ratio ?? "16:9");
+    await setAgentSettings(page, "Never", s.aspect_ratio ?? "16:9", s.model);
     rounds: for (let round = 0; round < 3; round++) {
       const todo = scenes.map((_, i) => i).filter((i) => !done.has(i));
       if (!todo.length) break;
@@ -2457,6 +2463,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
       params: {
         prompt: scenes[i],
         type: "image",
+        model: s.model,
         max_credits: 0,
         reference_images: refsFor(i),
         aspect_ratio: s.aspect_ratio,
