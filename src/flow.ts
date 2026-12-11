@@ -2435,7 +2435,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
     const picked = refs
       .map((r, k) => ({ r, k }))
       .filter(({ r }) => !uses || uses.some((u) => u.toLowerCase() === r.name.toLowerCase()))
-      .slice(0, 3);
+      .slice(0, 14);
     return picked.length ? picked.map(({ r, k }) => (s.agent_ref_assets?.[k] ? `${ASSET_PREFIX}${s.agent_ref_assets[k]}` : r.image)) : undefined;
   };
   // One by one is only for the odd scene a working agent dropped. More than a few go back as "still failed", and
