@@ -65,12 +65,14 @@ const PAUSE_MAX_MS = Number(process.env.FLOW_MCP_PAUSE_MAX_S ?? 70) * 1000;
 export class JobQueue {
   private jobs = new Map<string, Job>();
   private working = false;
+  private changingProject = false;
   private lastFinished = 0;
   pausedReason: string | null = null;
 
   constructor(private runner: JobRunner) {}
 
   add(params: SceneParams): Job {
+    if (this.changingProject) throw new Error("Flow is changing projects. Wait for the project tool to finish, then retry.");
     const job: Job = {
       id: randomUUID().slice(0, 8),
       status: "queued",
@@ -85,7 +87,19 @@ export class JobQueue {
   }
 
   get busy(): boolean {
-    return this.list().some((j) => j.status === "running");
+    return this.changingProject || this.list().some((j) => j.status === "running");
+  }
+
+  async changeProject<T>(change: () => Promise<T>): Promise<T> {
+    if (this.changingProject || this.list().some((job) => job.status === "queued" || job.status === "running")) {
+      throw new Error("Flow has pending work. Wait for it to finish before changing projects.");
+    }
+    this.changingProject = true;
+    try {
+      return await change();
+    } finally {
+      this.changingProject = false;
+    }
   }
 
   get(id: string): Job | undefined {
@@ -98,6 +112,7 @@ export class JobQueue {
 
   // Puts a failed or cancelled job back in line with the same settings and file name.
   retry(id: string): Job | undefined {
+    if (this.changingProject) throw new Error("Flow is changing projects. Wait for the project tool to finish, then retry.");
     const job = this.jobs.get(id);
     if (job && (job.status === "failed" || job.status === "cancelled")) {
       job.status = "queued";

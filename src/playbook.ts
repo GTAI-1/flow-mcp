@@ -1,7 +1,7 @@
 // Guidance handed to the calling model through flow_status, so it plans scenes that Flow can actually run.
 export const PLAYBOOK = {
   workflow: [
-    "Call flow_status first. If it returns a hint, relay it to the user and stop.",
+    "Call flow_status first. If Flow is signed out, ask the user to sign in. If no project is open, use flow_open_project when given a link or ID, or flow_new_project when starting a new project.",
     "Plan the whole piece as scenes of one shot each, then send them in ONE flow_generate call so file numbering and chaining work.",
     "Tell the user the expected credit total before queueing anything that costs credits.",
     "Call flow_wait repeatedly until finished is true; scenes run one at a time with 25-70 s pauses.",

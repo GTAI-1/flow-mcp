@@ -261,6 +261,17 @@ server.registerTool(
 );
 
 server.registerTool(
+  "flow_open_project",
+  {
+    title: "Open an existing Flow project",
+    description: "Open a Google Flow project by link or project ID. The selected project becomes the destination for subsequent generations. Wait for any queued jobs first.",
+    inputSchema: shapes.open_project,
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_open_project", core.open_project(args))),
+);
+
+server.registerTool(
   "flow_characters",
   {
     title: "List characters",

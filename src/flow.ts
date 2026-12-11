@@ -2,7 +2,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
-import { HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
+import { FLOW_URL, HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
 import type { Job } from "./queue.js";
 import { extractZip } from "./platform.js";
 
@@ -31,7 +31,7 @@ export async function getFlowState(detailed = false): Promise<FlowState> {
   const inProject = /\/project\//.test(url);
   const state: FlowState = { url, signedIn, inProject };
   if (!signedIn) state.hint = "Not signed in. Run `npm run login` and sign in to Google in the Flow Chrome window.";
-  else if (!inProject) state.hint = "Signed in, but no project is open. Open or create a project in the Flow Chrome window.";
+  else if (!inProject) state.hint = "Signed in, but no project is open. Use flow_open_project with its link or flow_new_project to start an empty project.";
   else if (detailed) {
     state.plan = await page.getByRole("button", { name: "Account details" }).innerText().then((t) => t.trim().split("\n")[0], () => undefined);
     state.credits_remaining = await readCredits(page).catch(() => undefined);
@@ -2506,7 +2506,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
 // accessible name is "Editable text" (it holds Flow's default name, e.g. "Oct 29 - 22:17").
 export async function createProject(title?: string): Promise<{ id: string; url: string; title: string }> {
   const page = await getFlowPage();
-  await page.goto(inEnglish("https://flow.google.com/"), { waitUntil: "domcontentloaded" });
+  await page.goto(inEnglish(FLOW_URL), { waitUntil: "domcontentloaded" });
   const button = page.getByRole("button", { name: /new project/i }).first();
   await button.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {
     throw new Error("Flow's home page shows no \"New project\" button. Check the Flow window is signed in.");
@@ -2516,6 +2516,7 @@ export async function createProject(title?: string): Promise<{ id: string; url: 
     throw new Error("Pressed \"New project\" but Flow did not open a project within 30 s.");
   });
   const id = page.url().match(/\/project\/([0-9a-f-]{36})/)![1];
+  await closeWhatsNew(page);
   const name = page.getByRole("textbox", { name: "Editable text" }).first();
   await name.waitFor({ state: "visible", timeout: 15_000 }).catch(() => undefined);
   if (title?.trim()) {
@@ -2525,4 +2526,19 @@ export async function createProject(title?: string): Promise<{ id: string; url: 
   }
   const shown = (await name.inputValue().catch(() => "")) || title || "";
   return { id, url: `https://flow.google.com/project/${id}`, title: shown };
+}
+
+export async function openProject(id: string): Promise<{ id: string; url: string; title: string }> {
+  const page = await getFlowPage();
+  const url = new URL(`project/${id}`, FLOW_URL);
+  if (new URL(page.url()).pathname !== url.pathname) {
+    await page.goto(inEnglish(url.href), { waitUntil: "domcontentloaded", timeout: 25_000 });
+  }
+  await closeWhatsNew(page);
+  const name = page.getByRole("textbox", { name: "Editable text" }).first();
+  await name.waitFor({ state: "visible", timeout: 15_000 }).catch(() => {
+    throw new Error("Flow did not open the project. Verify the link and that the signed-in account has access.");
+  });
+  if (new URL(page.url()).pathname !== url.pathname) throw new Error("Flow redirected away from the requested project.");
+  return { id, url: url.href, title: await name.inputValue() };
 }
