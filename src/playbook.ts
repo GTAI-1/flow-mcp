@@ -50,7 +50,7 @@ export const PLAYBOOK = {
   continuity: [
     "chain_previous: true starts a scene on the last frame of the scene before it, giving one continuous take across clips.",
     "first_frame + last_frame makes Flow animate between two stills; generate both stills as free images first for controlled transitions.",
-    "reference_images (max 3) keep a product or person consistent without fixing the first frame.",
+    "reference_images (max 3 for video, up to 12 for images) keep a product or person consistent without fixing the first frame.",
     "flow_extend lengthens a clip in place with Flow's own Extend: 3 to 10 s at a time, seamless, into the same clip, so call it again on the same title for a longer single shot (generate a 10 s first segment, then extend it 10 s at a time). Write each extension as what happens next: 'Continue the scene seamlessly for 10 seconds. <who does what, spoken lines in quotes at their moment>. Keep the same style, character design and lighting.' The tool adds the opening and the keep-the-same line if missing. One clear beat per extension, and say what the camera does.",
   ],
 };

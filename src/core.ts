@@ -8,7 +8,7 @@ import { KOKORO_DEFAULT_VOICE, KOKORO_MB, KOKORO_VOICES, kokoroReady, speakWithK
 import { extractFirstFrame, extractFrameAt, extractLastFrame } from "./chain.js";
 import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { presenter } from "./presenter.js";
-import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration } from "./flow.js";
+import { CLASSIC_ASPECTS, IMAGE_ASPECTS, MAX_IMAGE_REFS, MAX_VIDEO_REFS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration } from "./flow.js";
 import { JobQueue, type Job } from "./queue.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
@@ -45,10 +45,10 @@ const sceneSchema = z.object({
     .describe("Last frame: absolute image path, 'asset:<title>', or the absolute path of a finished clip (.mp4) to end exactly where that clip begins. With first_frame set to the clip before, this redoes a middle clip and keeps both cuts invisible."),
   reference_images: z
     .array(z.string())
-    .max(3)
+    .max(MAX_IMAGE_REFS)
     .optional()
     .describe(
-      "Reference media: absolute image paths, or 'asset:<title>' for media or characters already in the Flow project. Flow's COMPOSER takes references OR first/last frames on a video scene, never both, so with frames set these are skipped and the job says so. Flow itself can do both via agent mode (save the last frame, Animate it, then add the character).",
+      "Reference media: absolute image paths, or 'asset:<title>' for media or characters already in the Flow project. Up to 12 for image scenes (Nano Banana 3 / Pro), up to 3 for video scenes (Ingredients mode). Flow's COMPOSER takes references OR first/last frames on a video scene, never both, so with frames set these are skipped and the job says so. Flow itself can do both via agent mode (save the last frame, Animate it, then add the character).",
     ),
   download_quality: z.enum(["original", "upscaled"]).optional().describe("'upscaled' fetches 1080p video / 2K image (free, slower). Default original."),
   retries: z.number().int().min(0).max(3).default(1).describe("Automatic retries when Flow itself reports the generation failed."),
@@ -501,7 +501,8 @@ export class LocalCore implements Core {
     if (reference_from) {
       const still = this.queue.get(reference_from)?.files.find((f) => /\.(jpe?g|png|webp)$/i.test(f));
       if (!still) throw new Error(`reference_previous: the previous scene (${reference_from}) produced no image.`);
-      job.params.reference_images = [still, ...(job.params.reference_images ?? [])].slice(0, 3);
+      const maxRefs = job.params.type === "image" ? MAX_IMAGE_REFS : MAX_VIDEO_REFS;
+      job.params.reference_images = [still, ...(job.params.reference_images ?? [])].slice(0, maxRefs);
     }
     // A clip given as the first frame means "carry on from where it ends", so a clip made in an earlier call can be
     // continued after the user has looked at it.
@@ -538,6 +539,12 @@ export class LocalCore implements Core {
     if (noPrev >= 0) throw new Error("Scene 1 has no previous scene to reference.");
     const wideVideo = scenes.findIndex((s) => s.type !== "image" && s.aspect_ratio && s.aspect_ratio !== "16:9" && s.aspect_ratio !== "9:16");
     if (wideVideo >= 0) throw new Error(`Scene ${wideVideo + 1}: video comes only in 16:9 or 9:16; ${scenes[wideVideo].aspect_ratio} is for images.`);
+    const tooManyVideoRefs = scenes.findIndex((s) => s.type !== "image" && (s.reference_images?.length ?? 0) > MAX_VIDEO_REFS);
+    if (tooManyVideoRefs >= 0) {
+      throw new Error(
+        `Scene ${tooManyVideoRefs + 1}: video scenes accept at most ${MAX_VIDEO_REFS} reference images (got ${scenes[tooManyVideoRefs].reference_images?.length}); up to ${MAX_IMAGE_REFS} are supported for image scenes.`,
+      );
+    }
     const onlyNew = scenes.findIndex(
       (s) => s.type === "image" && s.aspect_ratio && !CLASSIC_ASPECTS.includes(s.aspect_ratio) && s.model && /\bpro\b|\blite\b/i.test(s.model),
     );

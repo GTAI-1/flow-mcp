@@ -535,6 +535,9 @@ async function applySettings(page: Page, job: Job): Promise<number> {
   return cost;
 }
 
+export const MAX_VIDEO_REFS = 3;
+export const MAX_IMAGE_REFS = 12;
+
 const ASSET_PREFIX = "asset:";
 
 // Waits for THIS upload by its own name until Flow has finished processing it (its picture carries a media id), so
@@ -1297,7 +1300,7 @@ export async function runGeneration(job: Job): Promise<string[]> {
   }
   const wanted = (s.reference_images ?? []).length;
   if (wanted) {
-    const attached = await page.getByRole("button", { name: "Ingredient" }).count();
+    const attached = await page.locator("flow-project-page flow-prompt-box").getByRole("button", { name: "Ingredient" }).count();
     if (attached < wanted) throw new Error(`Only ${attached} of ${wanted} reference image(s) attached in Flow; nothing was generated.`);
   }
 
@@ -2435,7 +2438,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
     const picked = refs
       .map((r, k) => ({ r, k }))
       .filter(({ r }) => !uses || uses.some((u) => u.toLowerCase() === r.name.toLowerCase()))
-      .slice(0, 3);
+      .slice(0, MAX_IMAGE_REFS);
     return picked.length ? picked.map(({ r, k }) => (s.agent_ref_assets?.[k] ? `${ASSET_PREFIX}${s.agent_ref_assets[k]}` : r.image)) : undefined;
   };
   // One by one is only for the odd scene a working agent dropped. More than a few go back as "still failed", and
