@@ -326,8 +326,27 @@ export async function freshMedia(page: Page, before: string[], kind?: MediaKind)
     },
     TILE_ID_JS,
   );
-  const ours = tiles.filter((t) => t.id && !before.includes(t.id) && !t.label.startsWith("fm-") && !t.busy && (!kind || t.kind === kind));
-  return [...new Set(ours.map((t) => t.id!))];
+  // Count, don't just look up. A video at rest is known only by its title, and Flow gives clips of similar prompts the
+  // same title ("Man recording podcast video" for every take of one avatar). With a plain "was it there before?" test,
+  // a new clip whose title an older tile already had never looked new: the job waited out its 12 minutes, the clip
+  // stayed unrenamed, and it then hid the next same-titled clip the same way (seen in December 2026). An id seen
+  // more often now than before is new that many times, and new tiles come first in the grid, so the first ones carrying
+  // it are ours. mediaTile() takes the first match too, and the rename right after makes the title unique.
+  const was = new Map<string, number>();
+  for (const id of before) was.set(id, (was.get(id) ?? 0) + 1);
+  const now = new Map<string, number>();
+  for (const t of tiles) if (t.id) now.set(t.id, (now.get(t.id) ?? 0) + 1);
+  const passed = new Map<string, number>();
+  const ours: string[] = [];
+  for (const t of tiles) {
+    if (!t.id) continue;
+    const n = (passed.get(t.id) ?? 0) + 1;
+    passed.set(t.id, n);
+    if (n > (now.get(t.id) ?? 0) - (was.get(t.id) ?? 0)) continue;
+    if (t.label.startsWith("fm-") || t.busy || (kind && t.kind !== kind)) continue;
+    ours.push(t.id);
+  }
+  return ours;
 }
 
 async function waitForNewMedia(page: Page, before: string[], count: number, timeoutMs: number, job?: Job, kind?: MediaKind): Promise<string[]> {
