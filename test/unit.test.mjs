@@ -1,0 +1,142 @@
+// Unit tests for the parts of flow-mcp that need no browser: run with `npm test` (it builds first).
+// They load the built files in dist/, with the home and output folders pointed at a throwaway place.
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+
+const scratch = mkdtempSync(join(tmpdir(), "flow-mcp-test-"));
+process.env.FLOW_MCP_HOME = join(scratch, "home");
+process.env.FLOW_MCP_OUTPUT = join(scratch, "out");
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+const { inEnglish } = await import("../dist/chrome.js");
+const { CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, matchScenes, newestNanoBanana } = await import("../dist/flow.js");
+const { alignText } = await import("../dist/captions.js");
+const { LocalCore } = await import("../dist/core.js");
+
+describe("inEnglish", () => {
+  test("adds hl=en and keeps the rest of the address", () => {
+    assert.equal(inEnglish("https://flow.google.com/project/abc?x=1"), "https://flow.google.com/project/abc?x=1&hl=en");
+  });
+  test("replaces another language", () => {
+    assert.equal(inEnglish("https://flow.google.com/?hl=es"), "https://flow.google.com/?hl=en");
+  });
+});
+
+describe("newestNanoBanana", () => {
+  test("picks Nano Banana 3 from the December 2026 menu", () => {
+    const menu = ["🍌 Nano Banana Pro Leaving Dec 22", "🍌 Nano Banana 2 Lite", "🍌 Nano Banana 2.1", "🍌 Nano Banana 3"];
+    assert.equal(newestNanoBanana(menu), 3);
+  });
+  test("never picks a Lite model", () => {
+    assert.equal(newestNanoBanana(["Nano Banana 2.1", "Nano Banana 2.5 Lite"]), 0);
+  });
+  test("compares version numbers, not text", () => {
+    assert.equal(newestNanoBanana(["Nano Banana 2.9", "Nano Banana 2.10"]), 1);
+  });
+  test("returns -1 when there is no Nano Banana", () => {
+    assert.equal(newestNanoBanana(["Imagen 4", ""]), -1);
+  });
+});
+
+describe("image shapes", () => {
+  test("14 shapes, the five classic ones among them", () => {
+    assert.equal(IMAGE_ASPECTS.length, 14);
+    for (const a of CLASSIC_ASPECTS) assert.ok(IMAGE_ASPECTS.includes(a), a);
+  });
+});
+
+describe("credit quote link", () => {
+  test("matches Flow's quote", () => {
+    for (const text of ["12 credits", "1 credit", "1,200 credits"]) assert.match(text, QUOTE_LINK);
+  });
+  test("ignores the low-balance banner", () => {
+    for (const text of ["Add AI credits", "credits", "Get more credits"]) assert.doesNotMatch(text, QUOTE_LINK);
+  });
+});
+
+describe("extensionOf", () => {
+  const cases = {
+    ".jpeg": [0xff, 0xd8, 0xff, 0xe0],
+    ".png": [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    ".webp": [...Buffer.from("RIFF"), 0, 0, 0, 0, ...Buffer.from("WEBP")],
+    ".mp4": [0, 0, 0, 0x20, ...Buffer.from("ftypisom")],
+    ".gif": [...Buffer.from("GIF89a")],
+    ".zip": [0x50, 0x4b, 0x03, 0x04],
+    ".bin": [...Buffer.from("hello there")],
+  };
+  for (const [ext, bytes] of Object.entries(cases)) {
+    test(`names a ${ext} by its first bytes`, () => {
+      const file = join(scratch, `sniff-${ext.slice(1)}`);
+      writeFileSync(file, Buffer.from([...bytes, ...Buffer.alloc(16)]));
+      assert.equal(extensionOf(file), ext);
+    });
+  }
+});
+
+describe("matchScenes", () => {
+  // Agent batches come back in any order with the prompts reworded, and a long shared style paragraph used to drown
+  // the words that tell scenes apart (2026-11-07).
+  const style = "Flat vector illustration, soft pastel palette, thick clean outlines, gentle paper grain texture, centred composition";
+  const scenes = [
+    `A red fox curled asleep under a pine tree in deep snow. ${style}`,
+    `A lighthouse keeper climbing spiral stairs with a lantern. ${style}`,
+    `Two otters holding hands while floating down a river. ${style}`,
+    `A baker pulling a tray of croissants from a brick oven. ${style}`,
+  ];
+  const prompts = [
+    "Otters drift down a calm river holding paws, flat vector illustration, pastel palette",
+    "A sleepy red fox curled beneath a snowy pine tree, flat vector illustration",
+    "Baker lifts a tray of golden croissants out of a brick oven, pastel colours",
+    "Keeper of a lighthouse climbs spiral stairs holding a lantern, clean outlines",
+  ];
+  test("matches every reworded picture to its scene", () => {
+    assert.deepEqual(matchScenes(scenes, prompts), [[1], [3], [0], [2]]);
+  });
+  test("leaves a scene empty when no picture fits it", () => {
+    const out = matchScenes(scenes, prompts.slice(1));
+    assert.deepEqual(out[2], []);
+    assert.deepEqual(out[0], [0]);
+  });
+});
+
+describe("alignText (caption corrections)", () => {
+  const heard = [
+    ["Pym", 10.3, 10.6],
+    ["found", 10.62, 10.9],
+    ["the", 10.92, 11.0],
+    ["key", 11.02, 11.4],
+    ["youriced", 12.0, 12.6],
+    ["latte", 12.62, 13.0],
+  ].map(([text, start, end]) => ({ text, start, end }));
+  const out = alignText(heard, "Pim found the key\nyour iced latte");
+  test("a corrected word takes the misheard word's time", () => {
+    assert.equal(out[0].text, "Pim");
+    assert.equal(out[0].start, 10.3);
+  });
+  test("a word split in two shares the heard word's time", () => {
+    assert.deepEqual(
+      out.slice(4, 6).map((w) => [w.text, w.start, w.end]),
+      [
+        ["your", 12, 12.3],
+        ["iced", 12.3, 12.6],
+      ],
+    );
+  });
+  test("a typed line break starts a new caption", () => {
+    assert.equal(out[4].br, true);
+    assert.equal(out.filter((w) => w.br).length, 1);
+  });
+});
+
+describe("generate refuses impossible requests before queueing anything", () => {
+  const core = new LocalCore();
+  const refuse = (scenes, message) => assert.rejects(core.generate({ project: "unit", scenes }), message);
+  test("video in an image-only shape", () => refuse([{ type: "video", prompt: "a", aspect_ratio: "21:9" }], /video comes only in 16:9 or 9:16/));
+  test("a new shape with a model that cannot draw it", () =>
+    refuse([{ type: "image", prompt: "a", aspect_ratio: "4:5", model: "Nano Banana Pro" }], /come only from Nano Banana 3/));
+  test("chain_previous on the first scene", () => refuse([{ type: "video", prompt: "a", chain_previous: true }], /chain_previous needs a preceding video scene/));
+  test("an unknown technique", () => refuse([{ type: "image", prompt: "a", technique: "no-such-thing" }], /Unknown technique/));
+});

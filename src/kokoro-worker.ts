@@ -2,8 +2,8 @@
 // panel or Claude's connector: a crash here ends this take only. Input is a JSON file (the line never goes on a command
 // line); output is a 16-bit mono WAV at 24 kHz, and one line of JSON on stdout.
 import { readFileSync, writeFileSync } from "node:fs";
-import { env } from "@huggingface/transformers";
-import { KokoroTTS, TextSplitterStream } from "kokoro-js";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 interface Job {
   text: string;
@@ -12,9 +12,28 @@ interface Job {
   out: string;
   cache: string;
   model: string;
+  // Folder of the engine installed on first use (kokoro.ts); empty when this install has it in its own node_modules.
+  engine?: string;
 }
 
 const job = JSON.parse(readFileSync(process.argv[2], "utf8")) as Job;
+
+// The engine is not a dependency of flow-mcp (it is installed on first use), so it is loaded by path with just the
+// shape used here. Both names come from one module so kokoro-js and the cache setting share one copy of transformers.
+interface Engine {
+  env: { cacheDir: string };
+  TextSplitterStream: new () => { push(text: string): void; close(): void } & Iterable<string>;
+  KokoroTTS: {
+    from_pretrained(model: string, o: { dtype: string; device: string }): Promise<{ generate(text: string, o: { voice: never; speed: number }): Promise<{ audio: Float32Array }> }>;
+  };
+}
+async function loadEngine(): Promise<Engine> {
+  if (job.engine) return (await import(pathToFileURL(join(job.engine, "load.mjs")).href)) as Engine;
+  const names = ["kokoro-js", "@huggingface/transformers"];
+  const [kokoro, transformers] = await Promise.all(names.map((n) => import(n)));
+  return { ...kokoro, env: transformers.env } as Engine;
+}
+const { env, KokoroTTS, TextSplitterStream } = await loadEngine();
 env.cacheDir = job.cache;
 
 // Kokoro reads at most 510 phoneme tokens per pass and silently drops the rest, so a long narration is cut into

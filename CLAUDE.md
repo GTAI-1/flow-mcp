@@ -9,7 +9,8 @@ OmniFlow (lingoflow.pro/omniflow), using subscription credits instead of the API
   `src/remote.ts` RemoteCore (used when another process owns port 8787) · `src/index.ts` MCP tools · `src/studio.ts` standalone panel
 - `studio/index.html` Studio UI (single file, vanilla JS, mobile-first) · `src/chain.ts`, `src/assemble.ts` ffmpeg ·
   `src/techniques.ts` presets · `src/playbook.ts` guidance returned by `flow_status`
-- Test: `node scripts/e2e.mjs <project> '<scenes json>'` (spends credits unless scenes are images)
+- Test: `npm test` builds and runs test/*.test.mjs (no browser, no credits; GitHub runs it on every push on Mac,
+  Linux and Windows). Live: `node scripts/e2e.mjs <project> '<scenes json>'` (spends credits unless scenes are images)
 
 ## Rules
 
@@ -825,3 +826,12 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   agent set to 2.1, a 4:5 batch -> agent switched to 3, images 1817x2272 (2.1 gave 928x1152), 3 of 3 in order.
   The user's Flow tab disappeared during testing on 2026-12-07 AND 2026-12-08 (no MCP code closes tabs); both times
   it was reopened on Flow's home page with PUT <cdp>/json/new.
+- KOKORO ENGINE ON FIRST USE (2026-12-14, after an outside audit pointed at install size): kokoro-js and
+  @huggingface/transformers (with onnxruntime, ~460 MB of a 477 MB node_modules) are no longer dependencies. The first
+  take runs `npm install` (npm-cli.js beside process.execPath, npm_* env stripped, node's folder first on PATH) of the
+  pinned versions into `~/.flow-mcp/kokoro-engine-<ver>.part-<pid>`, writes `load.mjs` (re-exports KokoroTTS,
+  TextSplitterStream, env) LAST and renames the folder into place: a failed install leaves nothing, two at once both
+  work. The worker loads the engine by path (job.engine) or, when the project's own node_modules still has kokoro-js
+  (installs from before), from there; an old caller's job with no `engine` therefore still works. Measured with an
+  empty npm cache: 169 MB downloaded, first take 7.5 s with the model already present, then 1.3 s; a fresh
+  `npm ci` is 72 MB. LICENSE (ISC) added; `npm test` + .github/workflows/test.yml added the same day.
