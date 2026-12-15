@@ -16,7 +16,6 @@ export interface FlowState {
   hint?: string;
 }
 
-const IMAGE_TIMEOUT_MS = 3 * 60_000;
 const VIDEO_TIMEOUT_MS = 12 * 60_000;
 const FAILURE_TEXT = /failed|couldn.t|unable/i;
 
@@ -1256,8 +1255,140 @@ async function ensureProjectGrid(page: Page): Promise<void> {
   await scrollToTop(page);
 }
 
-// Drives one generation in the Flow tab and returns the downloaded file paths.
+// ---- Several generations at once ------------------------------------------------------------------------------------
+// Flow renders many generations side by side, so a generation is split in two: SUBMIT (settings, frames, references,
+// the credit check, Start generation, and claiming the tiles it made) and FINISH (watch those tiles to done or failed,
+// press Flow's Retry, rename, download). Submits are serialised by the queue; finishes run concurrently.
+
+// One tab, one composer, one mouse. Everything that touches the page while generations render (a submit, a look at
+// the grid, a Retry, a rename, a download) goes through this lock, first come first served. Never nest it.
+let pageLock: Promise<unknown> = Promise.resolve();
+function withPage<T>(fn: () => Promise<T>): Promise<T> {
+  const run = pageLock.then(fn, fn);
+  pageLock = run.catch(() => undefined);
+  return run;
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Generations given more time than one-at-a-time ones: Flow shares its render time between everything in flight.
+const INFLIGHT_IMAGE_TIMEOUT_MS = 6 * 60_000;
+const INFLIGHT_VIDEO_TIMEOUT_MS = 20 * 60_000;
+// How long the grid may stay unreadable (the user scrolled it away, something unexpected sits on top) before a job
+// gives up on finding its tiles.
+const BLIND_LIMIT_MS = 3 * 60_000;
+
+// No tile carries a key linking it to the Start generation that made it: a video at rest has no media id, only a
+// title, and Flow changes that title while the clip renders and reuses it for similar takes. What IS fixed is the
+// order: the grid lists newest first, each Start generation puts its tiles at the top, and Flow's Retry replaces a
+// failed tile with a new one at the top. So every tile made since the queue was last idle (one "wave") has a slot
+// here, oldest first, and the k-th generation tile from the top of the grid belongs to the k-th slot from the end.
+// The anchor is the grid as it was when the wave began; tiles from before it end the count. Old failed tiles have no
+// id at all, so the ones that sat above the first known tile are counted and dropped (`idless`).
+interface Slot {
+  job: Job;
+  settled: boolean;
+}
+const wave: { anchor: string[]; idless: number; slots: Slot[] } = { anchor: [], idless: 0, slots: [] };
+
+interface WaveTile {
+  index: number;
+  id?: string;
+  label: string;
+  kind: "image" | "video" | "other";
+  busy: boolean;
+  error: boolean;
+  reason: string;
+  progress?: string;
+}
+
+// The tiles made in this wave, top (newest) first, as long as the grid shows its top. Our own uploads (fm-...),
+// collections and scenes are not generations and are skipped.
+async function readWave(page: Page): Promise<{ tiles: WaveTile[]; anchorSeen: boolean }> {
+  const scrolled = await page.evaluate(() => [...document.querySelectorAll(".page-container")].some((e) => e.scrollTop > 4));
+  if (scrolled) await scrollToTop(page);
+  const seen = await page.evaluate(
+    ([anchor, js]: [string[], string]) => {
+      const idOf = eval(js) as (t: Element) => string | undefined;
+      const known = new Set(anchor);
+      const tiles: WaveTile[] = [];
+      for (const [index, t] of [...document.querySelectorAll("flow-grid-tile-container")].entries()) {
+        const id = idOf(t);
+        if (id && known.has(id)) return { tiles, anchorSeen: true };
+        const label = t.getAttribute("aria-label") ?? "";
+        if (label.startsWith("fm-") || t.querySelector("flow-collection-tile, flow-scene-tile")) continue;
+        const text = (t as HTMLElement).innerText;
+        const errorTile = t.querySelector("flow-error-tile") as HTMLElement | null;
+        const video = !!t.querySelector("flow-video-tile");
+        tiles.push({
+          index,
+          id,
+          label,
+          kind: video ? "video" : t.querySelector("flow-image-tile") ? "image" : "other",
+          // Same rule as freshMedia: "NN%" showing, or a video still without its thumbnail, is not finished.
+          busy: /\d+%/.test(text) || (video && !t.querySelector('img[alt="Generated video thumbnail"], video')),
+          error: !!errorTile,
+          reason: errorTile
+            ? ((errorTile.querySelector(".error-message-text") as HTMLElement | null)?.innerText || errorTile.innerText).replace(/\s+/g, " ").trim()
+            : "",
+          progress: text.match(/\d+%/)?.[0],
+        });
+      }
+      return { tiles, anchorSeen: false };
+    },
+    [wave.anchor, TILE_ID_JS] as [string[], string],
+  );
+  if (seen.anchorSeen && wave.idless) seen.tiles.splice(Math.max(0, seen.tiles.length - wave.idless));
+  return seen;
+}
+
+// Which tile is which slot's, or undefined while that cannot be told for sure (the count does not add up).
+async function slotView(page: Page): Promise<Map<Slot, WaveTile> | undefined> {
+  const { tiles, anchorSeen } = await readWave(page);
+  const n = wave.slots.length;
+  const oldestOpen = wave.slots.findIndex((s) => !s.settled);
+  const depth = oldestOpen < 0 ? 0 : n - oldestOpen;
+  // With the anchor in view the count must match exactly; if many new tiles pushed it out of the rendered part of the
+  // grid, the open slots must at least all be in view.
+  if (anchorSeen ? tiles.length !== n : tiles.length < depth) return undefined;
+  const view = new Map<Slot, WaveTile>();
+  for (let i = 0; i < Math.min(tiles.length, n); i++) view.set(wave.slots[n - 1 - i], tiles[i]);
+  return view;
+}
+
+// Marks a slot's tile so the steps after it (hover, menus) act on exactly that element.
+async function tagTile(page: Page, tile: WaveTile, tag: string): Promise<Locator> {
+  await page.evaluate(
+    ([index, tag]: [number, string]) => document.querySelectorAll("flow-grid-tile-container")[index]?.setAttribute("data-fm-slot", tag),
+    [tile.index, tag] as [number, string],
+  );
+  return page.locator(`flow-grid-tile-container[data-fm-slot="${tag}"]`).first();
+}
+
+// Presses Flow's Retry on the slot's failed tile. The new render goes to the top of the grid, so the slot moves to the
+// newest end of the wave; the lock is held until the grid adds up again.
+async function retrySlot(page: Page, slot: Slot, tile: WaveTile): Promise<boolean> {
+  const tagged = await tagTile(page, tile, `${slot.job.id}-retry-${Date.now()}`);
+  if (!(await retryErrorTile(page, tagged).catch(() => false))) return false;
+  wave.slots.splice(wave.slots.indexOf(slot), 1);
+  wave.slots.push(slot);
+  for (let i = 0; i < 20 && !(await slotView(page)); i++) await pause(page, 1000);
+  return true;
+}
+
+// The submit half: under the page lock, set everything up, press Start generation and claim the new tiles. Returns
+// the finish half, which the queue runs alongside other jobs.
+export async function submitGeneration(job: Job): Promise<() => Promise<string[]>> {
+  const mine = await withPage(() => composeAndStart(job));
+  return () => finishGeneration(job, mine);
+}
+
+// Both halves back to back, for callers that want the files now (an agent batch's one-by-one fallback, a character
+// portrait).
 export async function runGeneration(job: Job): Promise<string[]> {
+  return (await submitGeneration(job))();
+}
+
+async function composeAndStart(job: Job): Promise<Slot[]> {
   const state = await getFlowState();
   if (!state.signedIn || !state.inProject) throw new Error(state.hint);
   const page = await getFlowPage();
@@ -1305,34 +1436,171 @@ export async function runGeneration(job: Job): Promise<string[]> {
   const start = page.getByRole("button", { name: "Start generation" });
   if (!(await start.isEnabled())) throw new Error("Flow's Start generation button is disabled; the prompt or inputs were not accepted.");
   await scrollToTop(page);
-  const before = await mediaIds(page);
+  if (wave.slots.every((slot) => slot.settled)) {
+    // A new wave: whatever is in the grid now is old.
+    wave.anchor = await mediaIds(page);
+    wave.idless = 0;
+    wave.slots = [];
+    wave.idless = (await readWave(page)).tiles.length;
+  }
+  const already = wave.slots.length;
+  const variants = s.variants ?? 1;
   await start.click();
 
-  const variants = s.variants ?? 1;
-  const fresh = await waitForNewMedia(page, before, variants, s.type === "image" ? IMAGE_TIMEOUT_MS : VIDEO_TIMEOUT_MS, job, s.type === "image" ? "image" : "video");
-  job.progress = undefined;
+  // Claim the tiles this press made before anything else can start: they appear at the top within seconds (a video is
+  // first titled with the prompt, then counts up). x2-x4 video takes can share one tile, so a count that has stopped
+  // growing is accepted too.
+  let count = already;
+  let changed = Date.now();
+  for (const deadline = Date.now() + 60_000; Date.now() < deadline && count < already + variants; ) {
+    await pause(page, 1000);
+    const { tiles } = await readWave(page);
+    if (tiles.length !== count) {
+      count = tiles.length;
+      changed = Date.now();
+    }
+    if (count > already && Date.now() - changed > 12_000) break;
+  }
+  const made = Math.min(variants, count - already);
+  if (made <= 0) {
+    throw new Error(
+      "Pressed Start generation, but no new tile showed in Flow within 60 s. It may still appear and may have spent credits: " +
+        "look at the grid (flow_assets) before trying again.",
+    );
+  }
+  const mine = Array.from({ length: made }, () => ({ job, settled: false }));
+  wave.slots.push(...mine);
+  job.progress = "rendering in Flow";
+  return mine;
+}
 
-  mkdirSync(s.output_dir, { recursive: true });
-  const files: string[] = [];
-  for (const [i, id] of fresh.entries()) {
-    const label = fresh.length > 1 ? `${s.file_stem}-v${i + 1}` : s.file_stem;
-    // Flow names clips itself and reuses those names, so two takes of one scene come back identically titled and
-    // neither can be found by name afterwards. Renaming each finished tile to the scene's own file stem makes every
-    // later lookup - download, continue, assemble - unambiguous. Best effort: a failed rename must not lose the clip.
+// The finish half: watch this job's own tiles, retry failures with Flow's Retry, then rename and download each one.
+async function finishGeneration(job: Job, mine: Slot[]): Promise<string[]> {
+  const s = job.params;
+  const kind = s.type === "image" ? "image" : "video";
+  const timeoutMs = s.type === "image" ? INFLIGHT_IMAGE_TIMEOUT_MS : INFLIGHT_VIDEO_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  let retriesLeft = s.retries ?? 1;
+  let failures = 0;
+  let lastReason = "";
+  const lost = new Set<Slot>();
+  let blindSince = 0;
+  let lastIds = "";
+  try {
+    let ready: { slot: Slot; tile: WaveTile }[] = [];
+    for (;;) {
+      if (Date.now() > deadline) throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Flow to finish.`);
+      await sleep(2500);
+      const outcome = await withPage(async (): Promise<"blind" | "wait" | "ready"> => {
+        const page = await getFlowPage();
+        const view = await slotView(page);
+        if (!view) return "blind";
+        const progress: string[] = [];
+        ready = [];
+        for (const slot of mine) {
+          if (lost.has(slot)) continue;
+          const tile = view.get(slot);
+          if (!tile || (!tile.busy && !tile.error && tile.kind !== kind)) return "blind";
+          if (tile.error) {
+            failures++;
+            lastReason = tile.reason;
+            if (POLICY.test(tile.reason)) {
+              const hint = /prominent|public figure|celebrit/i.test(tile.reason)
+                ? " Flow thinks a face in this scene looks like a real, well-known person, usually one from an uploaded photo or a character made from one. Retrying will not change that: use a character drawn from a description (flow_character with `describe`) instead."
+                : " Retrying the same prompt will not change that.";
+              throw new Error(`Flow refused this generation on policy grounds: "${tile.reason}" Nothing was charged.${hint}`);
+            }
+            if (retriesLeft > 0 && (await retrySlot(page, slot, tile))) {
+              retriesLeft--;
+              job.progress = "Flow failed, retrying";
+              return "wait";
+            }
+            lost.add(slot);
+            continue;
+          }
+          if (tile.busy || !tile.id) {
+            if (tile.progress) progress.push(tile.progress);
+            continue;
+          }
+          ready.push({ slot, tile });
+        }
+        job.progress = progress.length ? progress.join(", ") : ready.length ? "Flow is finishing" : "rendering in Flow";
+        if (ready.length + lost.size < mine.length) return "wait";
+        // A video is tracked by its title, which Flow may still change right after finishing: take it only once the
+        // same titles show twice running, or the rename and download look for a name that no longer exists.
+        const ids = ready.map((r) => r.tile.id).join("|");
+        const settled = !ready.some((r) => r.tile.id!.startsWith("title:")) || ids === lastIds;
+        lastIds = ids;
+        return settled ? "ready" : "wait";
+      });
+      if (outcome === "blind") {
+        blindSince ||= Date.now();
+        job.progress = "rendering in Flow (the grid does not add up yet)";
+        if (Date.now() - blindSince > BLIND_LIMIT_MS) {
+          throw new Error(
+            "Lost track of which tiles in Flow belong to this job: the grid has tiles the queue did not make (a generation started by hand?) " +
+              "or it would not show its top. The result is probably finished in Flow: use flow_assets and flow_download, and do not re-run it without checking.",
+          );
+        }
+        continue;
+      }
+      blindSince = 0;
+      if (outcome === "ready") break;
+    }
+    if (!ready.length) {
+      throw new Error(`Flow failed this generation ${failures} time(s) ("${lastReason || "Sorry, this image/video failed to generate"}"). Nothing was charged. Try again later or reword the prompt.`);
+    }
+    if (lost.size) job.note = [job.note, `${lost.size} of ${mine.length} take(s) failed in Flow`].filter(Boolean).join(" · ");
+
+    mkdirSync(s.output_dir, { recursive: true });
+    const files: string[] = [];
+    for (const [i, { slot }] of ready.entries()) {
+      const label = ready.length > 1 ? `${s.file_stem}-v${i + 1}` : s.file_stem;
+      files.push(...(await withPage(() => downloadSlot(job, slot, label, `${job.id}-${i}`))));
+    }
+    job.progress = undefined;
+    return files;
+  } finally {
+    for (const slot of mine) slot.settled = true;
+  }
+}
+
+// For scripts/test-slots.mjs, which drives these against a stand-in grid in a throwaway Chrome.
+export const slotInternals = { wave, readWave, slotView, retrySlot };
+
+// Renames the slot's finished tile to <project>-<stem> and downloads it. Flow names clips itself and reuses those
+// names, so two takes of one scene come back identically titled and neither can be found by name afterwards; our own
+// name makes every later lookup (download, continue, assemble) unambiguous. Best effort: a failed rename must not lose
+// the clip.
+async function downloadSlot(job: Job, slot: Slot, label: string, tag: string): Promise<string[]> {
+  const page = await getFlowPage();
+  const s = job.params;
+  try {
+    const tile = (await slotView(page))?.get(slot);
+    if (!tile?.id) {
+      throw new Error("The finished tile could not be told apart in Flow's grid any more. The media is in Flow: flow_download fetches it without spending credits again.");
+    }
+    const tagged = await tagTile(page, tile, tag);
     const newTitle = `${basename(s.output_dir)}-${label}`;
-    const renamed = await renameTile(page, mediaTile(page, id), newTitle).catch(() => false);
+    const renamed = await renameTile(page, tagged, newTitle).catch(() => false);
     if (renamed) job.note = [job.note, `renamed in Flow to ${newTitle}`].filter(Boolean).join(" · ");
     await pause(page, 800);
-    const stem = join(s.output_dir, label);
-    // A video at rest has no media id, so it is tracked by its title - which the rename just changed. Looking for the
-    // old title failed every such download after 30 s ("locator.waitFor: Timeout 30000ms exceeded ... aria-label=
-    // <the prompt>", reported by a user, 2026-10-15) while the clip sat finished and renamed in Flow.
-    const handle = renamed && id.startsWith("title:") ? `title:${newTitle}` : id;
-    files.push(...(await downloadMedia(page, handle, stem, s.download_quality)));
-    await pause(page, 1500);
+    // A video at rest has no media id, so it is tracked by its title - which the rename just changed.
+    const handle = renamed && tile.id.startsWith("title:") ? `title:${newTitle}` : tile.id;
+    // A tile that has just finished rendering is still settling and the grid re-renders around it, so give it a moment.
+    await scrollToTop(page);
+    await pause(page, 2500);
+    const byHandle = tileByIdOrTitle(page, handle, renamed ? newTitle : undefined);
+    // An image's media id is exact; a video's title might be shared with another take, so the marked element wins.
+    const resolve: TileResolver = handle.startsWith("title:")
+      ? async () => ((await tagged.count()) ? tagged : byHandle())
+      : async () => byHandle().catch(async () => ((await tagged.count()) ? tagged : byHandle()));
+    return await downloadTile(page, resolve, join(s.output_dir, label), s.download_quality ?? "original");
+  } finally {
+    await scrollToTop(page).catch(() => undefined);
   }
-  return files;
 }
+
 
 export interface FlowAsset {
   name: string;

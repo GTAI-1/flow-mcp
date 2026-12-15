@@ -4,7 +4,7 @@ export const PLAYBOOK = {
     "Call flow_status first. If Flow is signed out, ask the user to sign in. If no project is open, use flow_open_project when given a link or ID, or flow_new_project when starting a new project.",
     "Plan the whole piece as scenes of one shot each, then send them in ONE flow_generate call so file numbering and chaining work.",
     "Tell the user the expected credit total before queueing anything that costs credits.",
-    "Call flow_wait repeatedly until finished is true; scenes run one at a time with 25-70 s pauses.",
+    "Call flow_wait repeatedly until finished is true; Flow renders several scenes at once (up to 4 by default), so independent scenes finish in roughly the time of the slowest; chained scenes still wait for the one before. Edits, extends, continuations and agent batches run on their own, after everything rendering has finished.",
     "To put the spoken words on screen: FIRST call flow_transcribe on the film (with `language`), show the user the words, flag anything that looks misheard (names especially, and words run together), propose the fixes, and wait for the user to confirm or correct them. Only then call flow_captions once, passing the agreed words as `text` (style bold for short-form, clean for subtitles).",
     "If an image batch finishes with \"still failed: scene ...\" in its note, call flow_retry with its job id: only those images are made again, under their own scene numbers.",
     "No call blocks for more than about 45 s. A reply with still_working and a task_id means Flow is still busy with it: pass the task_id to flow_wait, and never repeat the call.",

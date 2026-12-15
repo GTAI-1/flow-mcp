@@ -825,3 +825,22 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   agent set to 2.1, a 4:5 batch -> agent switched to 3, images 1817x2272 (2.1 gave 928x1152), 3 of 3 in order.
   The user's Flow tab disappeared during testing on 2026-12-07 AND 2026-12-08 (no MCP code closes tabs); both times
   it was reopened on Flow's home page with PUT <cdp>/json/new.
+- PARALLEL GENERATIONS (2026-12-15, the user's request: 7 keyframes + 3 clips took ~40 min one at a time). A plain
+  generation is now SUBMIT (settings, frames, references, quote vs max_credits, Start generation, claim the new tiles)
+  then FINISH (watch, Retry, rename, download). The queue serialises submits, leaves a random FLOW_MCP_SUBMIT_GAP_MIN_S
+  -MAX_S (4-9 s) gap between them and keeps up to FLOW_MCP_MAX_INFLIGHT (4) rendering; =1 brings back one at a time.
+  FLOW_MCP_PAUSE_MIN_S/MAX_S (the old 25-70 s rest) are gone. chain_from / reference_from and a first/last frame
+  that names another queued job's output_dir/file_stem wait for that job. Edit, extend, continue and agent jobs are
+  exclusive: they start once nothing renders and hold back everything queued behind them. Every page touch while
+  jobs render (submit, grid read, Retry, rename, download) goes through one FIFO lock, `withPage` - never nest it.
+  TILE ATTRIBUTION: tiles have no key tying them to their Start press (mapped read-only on the live grid: only
+  aria-label, data-media-id on images, a signed thumbnail on videos), and concurrent videos can share a title. So it
+  is by ORDER: newest first, each submit's tiles land on top, Flow's Retry puts the new render on top. `wave` holds a
+  slot per tile made since the queue was last idle; the k-th generation tile from the top (fm- uploads, collections,
+  scenes skipped; down to the wave's anchor, minus old id-less failed tiles that sat above it) is the k-th slot from
+  the end. If the count does not add up (a tile started by hand), jobs wait and fail after 3 min with a pointer to
+  flow_download rather than guess. Each finished tile is tagged (data-fm-slot) before rename/download, so two
+  "Cat on a fence" clips cannot be swapped. Checked: scripts/test-queue.mjs (fake runner) and scripts/test-slots.mjs
+  (stand-in grid in a throwaway headless Chrome). NOT yet seen live: how many generations Flow accepts at once on
+  this plan (and what it shows past that), how soon a new image tile appears after Start (submit waits up to 60 s
+  for it), and whether an x2 video makes one tile or two (a count that stops growing for 12 s is accepted).
