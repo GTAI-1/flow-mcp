@@ -230,14 +230,15 @@ async function errorReason(page: Page): Promise<string> {
     .evaluate((el) => ((el.querySelector(".error-message-text") as HTMLElement | null)?.innerText || (el as HTMLElement).innerText).replace(/\s+/g, " ").trim())
     .catch(() => "");
 }
-const POLICY = /polic|violat|prominent|safety|not allowed|guideline/i;
+// "This result was blocked because it may include a minor in an unsafe context" (2026-12-15) is a refusal too.
+const POLICY = /polic|violat|prominent|safety|unsafe|blocked|not allowed|guideline/i;
 
 // Flow's Retry replaces the failed tile with a fresh render of the same prompt and settings, free of charge.
 // Tiles produced by Agent mode only offer Delete, so the button may not be there at all.
 async function retryErrorTile(page: Page, tile: Locator): Promise<boolean> {
   await hoverTile(page, tile);
   const retry = tile.getByRole("button", { name: "Retry" });
-  if (!(await retry.isVisible({ timeout: 2000 }).catch(() => false))) return false;
+  if (!(await retry.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false))) return false;
   await retry.click({ timeout: 10_000 });
   await pause(page, 1500);
   await scrollToTop(page);
@@ -1224,24 +1225,62 @@ export async function downloadCollection(name: string, dir: string): Promise<str
 // Flow titles clips itself and happily reuses a title: two takes of the same scene both came back as "Woman climbing
 // granite wall", which makes a clip impossible to identify by name and cost real time tonight. Renaming each finished
 // tile to our own scene name fixes it at the source - the user's suggestion, and the right one.
+// Opens a tile's own menu and returns the wanted item once it shows. The old code checked for the item with
+// isVisible({ timeout }), which never waits whatever timeout it is given, so it looked the instant the click returned.
+// With other clips rendering the page is slower, the menu came a moment later, and jobs died with "Flow's tile menu did
+// not open" (and renames silently failed) while the same tile downloaded fine through flow_download a minute later
+// (2026-12-15: two images and a clip, all finished in Flow). Now: a genuine pointer move onto the tile, its toolbar's
+// More options (a right-click only when the toolbar never shows), a real wait for the item, and up to three tries with
+// the pointer taken off the tile in between, so the next move onto it re-reveals the toolbar.
+async function openTileMenu(page: Page, tile: Locator, item: string): Promise<Locator> {
+  const entry = page.getByRole("menuitem", { name: item, exact: true });
+  let offered: string[] = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) {
+      await page.keyboard.press("Escape").catch(() => {});
+      await page.mouse.move(2, 2).catch(() => {});
+      await pause(page, 500 + attempt * 500);
+    }
+    if (await tile.locator("flow-error-tile").count().catch(() => 0)) {
+      throw new Error("This take failed in Flow (its tile shows an error), so there is nothing to download.");
+    }
+    await hoverTile(page, tile, 250);
+    const more = tile.getByRole("button", { name: "More options" });
+    if (await more.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) await more.click({ timeout: 5000 });
+    else await tile.click({ button: "right", timeout: 5000 });
+    if (await entry.waitFor({ state: "visible", timeout: 6000 }).then(() => true, () => false)) return entry;
+    // Saying what Flow actually offered turns "locator timed out" into something that explains itself next time.
+    offered = await page
+      .locator('[role="menuitem"]:visible')
+      .evaluateAll((ms) => ms.map((m) => (m.textContent ?? "").replace(/\s+/g, " ").trim()))
+      .catch(() => []);
+    // A menu that opened without the item will not grow one on a second try (an upload offers only Delete).
+    if (offered.length) break;
+  }
+  await page.keyboard.press("Escape").catch(() => {});
+  throw new Error(
+    offered.length ? `Flow's tile menu has no ${item} item. It offered: ${offered.join(" | ")}` : `Flow's tile menu did not open (tried 3 times).`,
+  );
+}
+
+// Flow titles clips itself and happily reuses a title: two takes of the same scene both came back as "Woman climbing
+// granite wall", which makes a clip impossible to identify by name and cost real time tonight. Renaming each finished
+// tile to our own scene name fixes it at the source - the user's suggestion, and the right one. Returns true only once
+// a tile with the new title is really in the grid.
 async function renameTile(page: Page, tile: Locator, title: string): Promise<boolean> {
   try {
-    await hoverTile(page, tile);
-    const more = tile.getByRole("button", { name: "More options" });
-    if (!(await more.isVisible({ timeout: 3000 }).catch(() => false))) return false;
-    await more.click();
-    const rename = page.getByRole("menuitem", { name: "Rename", exact: true });
-    if (!(await rename.isVisible({ timeout: 4000 }).catch(() => false))) {
-      await page.keyboard.press("Escape");
-      return false;
-    }
-    await rename.click();
+    const rename = await openTileMenu(page, tile, "Rename");
+    await rename.click({ timeout: 5000 });
     await pause(page, 1200);
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type(title, { delay: 8 });
     await page.keyboard.press("Enter");
-    await pause(page, 1500);
-    return true;
+    await pause(page, 1000);
+    return await page
+      .locator(`flow-grid-tile-container[aria-label="${title.replace(/"/g, '\\"')}"]`)
+      .first()
+      .waitFor({ state: "attached", timeout: 5000 })
+      .then(() => true, () => false);
   } catch {
     await page.keyboard.press("Escape").catch(() => {});
     return false;
@@ -1252,27 +1291,15 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
   await useOwnDownloadDir(page);
   const resolve: TileResolver = typeof target === "function" ? target : async () => target;
   let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const tile = await resolve();
       const before = downloadsNow();
-      // Flow only shows a tile's toolbar for a real pointer move over it - Playwright's hover() does not trigger it.
-      // The toolbar's "More options" beats a right-click, which can land on the <video> and raise Chrome's own menu.
-      await hoverTile(page, tile, 250);
-      const more = tile.getByRole("button", { name: "More options" });
-      // isVisible() answers at once whatever timeout it is given, so wait for the button itself.
-      if (await more.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) await more.click();
-      else await tile.click({ button: "right" });
-      const download = page.getByRole("menuitem", { name: "Download", exact: true });
-      if (!(await download.isVisible({ timeout: 8000 }).catch(() => false))) {
-        // Saying what Flow actually offered turns "locator timed out" into something that explains itself next time.
-        const items = await page.locator('[role="menuitem"]').evaluateAll((ms) => ms.map((m) => (m.textContent ?? "").replace(/\s+/g, " ").trim()));
-        throw new Error(items.length ? `Flow's tile menu has no Download item. It offered: ${items.join(" | ")}` : "Flow's tile menu did not open.");
-      }
+      const download = await openTileMenu(page, tile, "Download");
       await download.click({ timeout: 10_000 });
       // Size submenu: "720p Original size" / "1K Original size", or the best upscale the plan allows.
       const original = page.getByRole("menuitem", { name: /original/i }).first();
-      if (await original.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
+      if (await original.waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false)) {
         const upscaled = page.locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])').filter({ hasText: /upscaled/i }).first();
         const wanted = quality === "upscaled" && (await upscaled.isVisible().catch(() => false)) ? upscaled : original;
         await wanted.click();
@@ -1293,6 +1320,8 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
     } catch (err) {
       lastError = err;
       await page.keyboard.press("Escape").catch(() => {});
+      // A failed take or a menu without Download stays that way: no point going round again.
+      if (/failed in Flow|has no Download item/.test(String(err))) break;
       await pause(page, 2000);
     }
   }
@@ -1666,14 +1695,29 @@ async function finishGeneration(job: Job, mine: Slot[]): Promise<string[]> {
     if (!ready.length) {
       throw new Error(`Flow failed this generation ${failures} time(s) ("${lastReason || "Sorry, this image/video failed to generate"}"). Nothing was charged. Try again later or reword the prompt.`);
     }
-    if (lost.size) job.note = [job.note, `${lost.size} of ${mine.length} take(s) failed in Flow`].filter(Boolean).join(" · ");
 
+    // Each take stands on its own: one that will not download no longer throws away the ones that did.
     mkdirSync(s.output_dir, { recursive: true });
     const files: string[] = [];
-    for (const [i, { slot }] of ready.entries()) {
+    const missed: string[] = [];
+    const taken = new Set<string>();
+    for (const [i, r] of ready.entries()) {
       const label = ready.length > 1 ? `${s.file_stem}-v${i + 1}` : s.file_stem;
-      files.push(...(await withPage(() => downloadSlot(job, slot, label, `${job.id}-${i}`))));
+      try {
+        files.push(...(await withPage(() => downloadSlot(job, r, mine, taken, label, `${job.id}-${i}`))));
+      } catch (err) {
+        missed.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
+    const failedInFlow = lost.size ? `${lost.size} of ${mine.length} take(s) failed in Flow${lastReason ? ` ("${lastReason}")` : ""}` : "";
+    if (!files.length) {
+      throw new Error(
+        `Flow finished ${ready.length} take(s) but none could be downloaded (${missed.join("; ")})${failedInFlow ? `; ${failedInFlow}` : ""}. ` +
+          "The media is in Flow: flow_download fetches it by title without spending credits again.",
+      );
+    }
+    const notDownloaded = missed.length ? `not downloaded: ${missed.join("; ")} (flow_download fetches it by title, free)` : "";
+    job.note = [job.note, failedInFlow, notDownloaded].filter(Boolean).join(" · ");
     job.progress = undefined;
     return files;
   } finally {
@@ -1682,36 +1726,100 @@ async function finishGeneration(job: Job, mine: Slot[]): Promise<string[]> {
 }
 
 // For scripts/test-slots.mjs, which drives these against a stand-in grid in a throwaway Chrome.
-export const slotInternals = { wave, readWave, slotView, retrySlot };
+export const slotInternals = { wave, readWave, slotView, retrySlot, pickTake, openTileMenu, renameTile, scrollUntil };
 
-// Renames the slot's finished tile to <project>-<stem> and downloads it. Flow names clips itself and reuses those
+// Which finished tile to download for a slot. A job's takes are interchangeable, and Flow does not keep them in a
+// fixed order: when one take of an x2 image failed, the slot that had been seen finished could point at the failed
+// tile a moment later. So the slot's own tile is taken if it is still a finished take, else any finished take of the
+// same job that has not been downloaded yet.
+function pickTake(view: Map<Slot, WaveTile> | undefined, mine: Slot[], slot: Slot, kind: string, taken: Set<string>): WaveTile | undefined {
+  const usable = (t?: WaveTile): t is WaveTile => !!t && !t.busy && !t.error && t.kind === kind && !!t.id && !taken.has(t.id);
+  const own = view?.get(slot);
+  return usable(own) ? own : mine.map((m) => view?.get(m)).find(usable);
+}
+
+// Scrolls the grid from the top until the target is mounted.
+async function scrollUntil(page: Page, target: Locator): Promise<boolean> {
+  await scrollToTop(page);
+  for (let step = 0; step < 200; step++) {
+    if (await target.count()) return true;
+    const moved = await page.evaluate(() => {
+      const el = document.querySelector(".page-container");
+      if (!el) return false;
+      const before = el.scrollTop;
+      el.scrollTop = before + el.clientHeight * 0.8;
+      return el.scrollTop > before;
+    });
+    if (!moved) return false;
+    await pause(page, 500);
+  }
+  return false;
+}
+
+// Renames the take's finished tile to <project>-<stem> and downloads it. Flow names clips itself and reuses those
 // names, so two takes of one scene come back identically titled and neither can be found by name afterwards; our own
 // name makes every later lookup (download, continue, assemble) unambiguous. Best effort: a failed rename must not lose
-// the clip.
-async function downloadSlot(job: Job, slot: Slot, label: string, tag: string): Promise<string[]> {
+// the clip, and when the queue's own route fails the take is looked up the way flow_download does it (by media id, or
+// by title), which is what always worked by hand.
+async function downloadSlot(
+  job: Job,
+  seen: { slot: Slot; tile: WaveTile },
+  mine: Slot[],
+  taken: Set<string>,
+  label: string,
+  tag: string,
+): Promise<string[]> {
   const page = await getFlowPage();
   const s = job.params;
+  const kind = s.type === "image" ? "image" : "video";
+  const stem = join(s.output_dir, label);
+  const quality = s.download_quality ?? "original";
+  const newTitle = `${basename(s.output_dir)}-${label}`;
+  let known = seen.tile;
+  let renamed = false;
+  let firstError: unknown;
   try {
-    const tile = (await slotView(page))?.get(slot);
-    if (!tile?.id) {
-      throw new Error("The finished tile could not be told apart in Flow's grid any more. The media is in Flow: flow_download fetches it without spending credits again.");
+    const tile = pickTake(await slotView(page), mine, seen.slot, kind, taken);
+    if (tile) {
+      known = tile;
+      const tagged = await tagTile(page, tile, tag);
+      renamed = await renameTile(page, tagged, newTitle).catch(() => false);
+      if (renamed) job.note = [job.note, `renamed in Flow to ${newTitle}`].filter(Boolean).join(" · ");
+      // A video at rest has no media id, so it is tracked by its title - which the rename just changed.
+      const handle = renamed && tile.id!.startsWith("title:") ? `title:${newTitle}` : tile.id!;
+      taken.add(handle);
+      // A tile that has just finished rendering is still settling and the grid re-renders around it, so give it a moment.
+      await scrollToTop(page);
+      await pause(page, 2500);
+      const byHandle = tileByIdOrTitle(page, handle, renamed ? newTitle : undefined);
+      // An image's media id is exact; a video's title might be shared with another take, so the marked element wins.
+      const resolve: TileResolver = handle.startsWith("title:")
+        ? async () => ((await tagged.count()) ? tagged : byHandle())
+        : async () => byHandle().catch(async () => ((await tagged.count()) ? tagged : byHandle()));
+      try {
+        return await downloadTile(page, resolve, stem, quality);
+      } catch (err) {
+        if (/failed in Flow/.test(String(err))) throw err;
+        firstError = err;
+      }
+    } else if (known.id) taken.add(known.id);
+
+    // flow_download's route: find the take again from the top of the grid, by media id (images) or title (videos).
+    const title = (renamed ? newTitle : known.label).replace(/…$/, "").trim();
+    const target =
+      known.id && !known.id.startsWith("title:")
+        ? mediaTile(page, known.id)
+        : page.locator(`flow-grid-tile-container[aria-label^="${title.replace(/"/g, '\\"')}"]:has([src])`).first();
+    await ensureProjectGrid(page);
+    await dismissOverlays(page);
+    if (!title && !(known.id && !known.id.startsWith("title:"))) throw firstError ?? new Error("The finished take has no title or id to look it up by.");
+    if (!(await scrollUntil(page, target))) throw firstError ?? new Error(`"${title}" is not in Flow's grid any more.`);
+    try {
+      return await downloadTile(page, async () => target, stem, quality);
+    } catch (err) {
+      const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+      throw new Error(firstError ? `${why(firstError)}; looked up again by ${title ? `title "${title}"` : "media id"}: ${why(err)}` : why(err));
     }
-    const tagged = await tagTile(page, tile, tag);
-    const newTitle = `${basename(s.output_dir)}-${label}`;
-    const renamed = await renameTile(page, tagged, newTitle).catch(() => false);
-    if (renamed) job.note = [job.note, `renamed in Flow to ${newTitle}`].filter(Boolean).join(" · ");
-    await pause(page, 800);
-    // A video at rest has no media id, so it is tracked by its title - which the rename just changed.
-    const handle = renamed && tile.id.startsWith("title:") ? `title:${newTitle}` : tile.id;
-    // A tile that has just finished rendering is still settling and the grid re-renders around it, so give it a moment.
-    await scrollToTop(page);
-    await pause(page, 2500);
-    const byHandle = tileByIdOrTitle(page, handle, renamed ? newTitle : undefined);
-    // An image's media id is exact; a video's title might be shared with another take, so the marked element wins.
-    const resolve: TileResolver = handle.startsWith("title:")
-      ? async () => ((await tagged.count()) ? tagged : byHandle())
-      : async () => byHandle().catch(async () => ((await tagged.count()) ? tagged : byHandle()));
-    return await downloadTile(page, resolve, join(s.output_dir, label), s.download_quality ?? "original");
   } finally {
     await scrollToTop(page).catch(() => undefined);
   }

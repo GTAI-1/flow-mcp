@@ -856,3 +856,20 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   jobs and paths, lost memory file, deleted asset, agent refs, a second project. NOT yet seen live: Flow's picker
   finding an OLDER upload far down a long asset list (this branch's picker code has no search box); if it cannot,
   the fallback uploads again, so nothing breaks but that file is duplicated once.
+- "FLOW'S TILE MENU DID NOT OPEN" (2026-12-15, with FLOW_MCP_MAX_INFLIGHT=2): an x2 image job and a first+last-frame clip
+  finished in Flow, were never renamed, and failed at download, while flow_download fetched both by title at once (an
+  earlier x2 job had also left v1 un-renamed). The live grid afterwards showed BOTH images of the x2 job finished (not
+  one), and the mouse still parked on one with its toolbar (`more_vert`) showing. Cause: renameTile and downloadTile
+  checked for the menu item with `isVisible({ timeout })`, which never waits, so with other clips rendering the menu
+  came a moment too late. Reproduced against a stand-in whose menu opens 1.5 s late. Now openTileMenu: real pointer
+  move onto the tile, More options (right-click only when the toolbar never shows), a real wait for the item, three
+  tries with the pointer taken off the tile in between; an error tile says "failed in Flow" and a menu without the
+  item says what it offered. renameTile returns true only once a tile with the new title is in the grid. Downloads: the
+  take is picked by pickTake (the slot's own tile, else any finished take of the same job - Flow does not keep a job's
+  takes in a fixed order, so a failed take must never be picked), each take succeeds or fails on its own (the note
+  says "not downloaded: ..." and which takes failed in Flow, with Flow's reason), and when the queue's route fails the
+  take is found again from the top of the grid by media id or title and downloaded the way flow_download does.
+  "This result was blocked because it may include a minor in an unsafe context" is now treated as a policy refusal
+  (no wasted Retry). Verified live, 0 credits: an x2 and an x1 image rendering together in a separate tab
+  (FLOW_MCP_TAB) -> all three renamed and downloaded, in order. Flow shortens long auto titles in aria-label with "…",
+  so title lookups strip it and match by prefix.

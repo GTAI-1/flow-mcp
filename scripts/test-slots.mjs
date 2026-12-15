@@ -110,5 +110,93 @@ assert((await view()) !== undefined, "and reads again once the count adds up");
 await page.evaluate(() => (document.querySelector(".page-container").scrollTop = 300));
 assert((await view()) !== undefined, "a grid scrolled away from the top is scrolled back and read");
 
+// Take selection: a job's takes are interchangeable, and a failed take must never be picked for download.
+{
+  const j = { id: "J" };
+  const s1 = { job: j, settled: false }, s2 = { job: j, settled: false };
+  const good = { index: 0, id: "img-1", label: "x", kind: "image", busy: false, error: false, reason: "" };
+  const bad = { index: 1, label: "", kind: "image", busy: false, error: true, reason: "failed" };
+  const good2 = { ...good, index: 1, id: "img-2" };
+  let taken = new Set();
+  assert(S.pickTake(new Map([[s1, good], [s2, bad]]), [s1, s2], s1, "image", taken) === good, "a slot's own finished take is picked");
+  assert(S.pickTake(new Map([[s1, bad], [s2, good]]), [s1, s2], s1, "image", taken) === good, "when the takes swapped places, the slot falls back to its job's finished take, not the failed one");
+  taken.add("img-1");
+  assert(S.pickTake(new Map([[s1, good], [s2, good2]]), [s1, s2], s1, "image", taken) === good2, "a take already downloaded is not picked twice");
+  assert(S.pickTake(new Map([[s1, good], [s2, bad]]), [s1, s2], s2, "image", taken) === undefined, "no finished take left: nothing is picked (the fallback looks it up by id)");
+  assert(S.pickTake(undefined, [s1], s1, "image", new Set()) === undefined, "an unreadable grid picks nothing");
+  assert(S.pickTake(new Map([[s1, { ...good, kind: "video" }]]), [s1], s1, "image", new Set()) === undefined, "a tile of the wrong kind is never picked");
+}
+
+// Tile menus, against a stand-in of Flow's: the hover toolbar's More options shows only while the pointer is over the
+// tile, and the menu shows up LATE (1.5 s), the way it did with clips rendering. The old isVisible({ timeout }) check
+// answered at once and called this "did not open".
+await page.evaluate(() => {
+  document.getElementById("grid").innerHTML = "";
+  window.menuDelay = 1500;
+  window.mk = (id, label, opts = {}) => {
+    const t = document.createElement("flow-grid-tile-container");
+    t.id = id;
+    t.setAttribute("aria-label", label);
+    t.style.cssText = "display:block;height:200px;width:300px;position:relative";
+    t.innerHTML = opts.error
+      ? '<flow-image-tile><flow-error-tile>Failed</flow-error-tile></flow-image-tile>'
+      : '<flow-image-tile><img data-media-id="' + id + '" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></flow-image-tile><button aria-label="More options" style="display:none">more_vert</button>';
+    const more = t.querySelector("button");
+    t.addEventListener("mouseenter", () => more && (more.style.display = "block"));
+    t.addEventListener("mouseleave", () => more && (more.style.display = "none"));
+    const open = () => setTimeout(() => {
+      document.querySelectorAll("[role=menu]").forEach((m) => m.remove());
+      const m = document.createElement("div");
+      m.setAttribute("role", "menu");
+      for (const name of opts.items || ["Favorite", "Rename", "Download", "Move to trash"]) {
+        const i = document.createElement("div");
+        i.setAttribute("role", "menuitem");
+        i.textContent = name;
+        i.tabIndex = 0;
+        if (name === "Rename") i.onclick = () => {
+          m.remove();
+          const input = document.createElement("input");
+          input.value = t.getAttribute("aria-label");
+          t.append(input);
+          input.focus();
+          input.onkeydown = (e) => { if (e.key === "Enter") { t.setAttribute("aria-label", input.value); input.remove(); } };
+        };
+        m.append(i);
+      }
+      document.body.append(m);
+    }, window.menuDelay);
+    more?.addEventListener("click", open);
+    document.getElementById("grid").append(t);
+  };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll("[role=menu]").forEach((m) => m.remove()); });
+  mk("m1", "Sleeping woman touching pregnant…");
+  mk("m2", "fm-56d833e166f6.jpeg", { items: ["Delete"] });
+  mk("m3", "", { error: true });
+});
+const t1 = page.locator("#m1");
+const old = await (async () => {
+  await t1.hover();
+  await t1.getByRole("button", { name: "More options" }).click();
+  return page.getByRole("menuitem", { name: "Download", exact: true }).isVisible({ timeout: 8000 });
+})();
+assert(old === false, "reproduced: the old check gives up on a menu that opens 1.5 s late");
+await page.keyboard.press("Escape");
+await page.waitForTimeout(1700);
+await page.keyboard.press("Escape");
+const item = await S.openTileMenu(page, t1, "Download");
+assert(await item.isVisible(), "openTileMenu waits for the late menu and returns its Download item");
+await page.keyboard.press("Escape");
+assert(await S.renameTile(page, t1, "Xmas-insert-scene-03"), "renameTile renames through the late menu and confirms the new title is in the grid");
+assert((await t1.getAttribute("aria-label")) === "Xmas-insert-scene-03", "the tile carries the new title");
+const err1 = await S.openTileMenu(page, page.locator("#m2"), "Download").then(() => "", (e) => e.message);
+assert(/has no Download item\. It offered: Delete/.test(err1), "a menu without Download says what it offered: " + err1);
+const err2 = await S.openTileMenu(page, page.locator("#m3"), "Download").then(() => "", (e) => e.message);
+assert(/failed in Flow/.test(err2), "a failed take is named as such, not as a menu that did not open");
+await page.evaluate(() => (window.menuDelay = 60_000));
+const t0 = Date.now();
+const err3 = await S.openTileMenu(page, page.locator("#m1"), "Download").then(() => "", (e) => e.message);
+assert(/did not open \(tried 3 times\)/.test(err3), `a menu that never opens is tried 3 times, then reported (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+assert(await S.scrollUntil(page, page.locator("#m3")), "scrollUntil finds a mounted tile");
+
 await browser.close();
 console.log("all slot checks passed");
