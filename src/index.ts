@@ -272,6 +272,18 @@ server.registerTool(
 );
 
 server.registerTool(
+  "flow_profile",
+  {
+    title: "Switch Flow Chrome profile",
+    description:
+      "List the Flow Chrome profiles (one Google account each) or switch to one the USER names. Switching closes the Flow Chrome and reopens it on that profile; a new profile starts empty and the user signs in there themselves. Only switch when the user asks for a profile; never switch on your own because Flow refused or flagged a generation. Wait for queued jobs first.",
+    inputSchema: shapes.profile,
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_profile", core.profile(args))),
+);
+
+server.registerTool(
   "flow_characters",
   {
     title: "List characters",

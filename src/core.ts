@@ -10,6 +10,7 @@ import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe 
 import { presenter } from "./presenter.js";
 import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, openProject, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, submitGeneration } from "./flow.js";
 import { JobQueue, type Job } from "./queue.js";
+import { activeProfile, listProfiles, switchProfile } from "./chrome.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
 
@@ -402,6 +403,10 @@ export const shapes = {
   new_project: {
     title: z.string().max(80).optional().describe("Name for the new project, e.g. 'Desk lamp UGC ad'. Default: Flow's own date-and-time name."),
   },
+  profile: {
+    name: z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/i, "Letters, digits, - and _ only.").optional()
+      .describe("Profile to switch to (a new name makes a new empty profile). Leave out to list profiles and see the active one."),
+  },
   open_project: {
     project: z.string().trim().regex(FLOW_PROJECT, "Use a Google Flow project link or its project ID.")
       .describe("Google Flow project link or project ID."),
@@ -462,6 +467,7 @@ export interface Core {
   narrate(a: Args<"narrate">): Promise<unknown>;
   new_project(a: Args<"new_project">): Promise<unknown>;
   open_project(a: Args<"open_project">): Promise<unknown>;
+  profile(a: Args<"profile">): Promise<unknown>;
   character(a: Args<"character">): Promise<unknown>;
   characters(): Promise<unknown>;
   character_edit(a: Args<"character_edit">): Promise<unknown>;
@@ -815,6 +821,18 @@ export class LocalCore implements Core {
   async new_project({ title }: Args<"new_project">) {
     const made = await this.queue.changeProject(() => createProject(title));
     return { ...made, note: "The Flow window now has this empty project open; every generation goes into it. Characters belong to a project, so make them again here." };
+  }
+
+  async profile({ name }: Args<"profile">) {
+    if (!name) return { active: activeProfile(), profiles: listProfiles() };
+    if (this.queue.busy) throw new Error(BUSY);
+    const r = await switchProfile(name);
+    return {
+      ...r,
+      note: r.new_profile
+        ? "A new Chrome window opened on an empty profile. The user signs in to Google there themselves; then call flow_status, and open or create a project (projects belong to the account)."
+        : "The Flow Chrome now runs on this profile. Projects belong to the account: open one of this account's projects before generating.",
+    };
   }
 
   async open_project({ project }: Args<"open_project">) {

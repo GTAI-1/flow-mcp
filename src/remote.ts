@@ -71,6 +71,7 @@ export class RemoteCore implements Core {
   narrate = narrateHere;
   new_project = (a: unknown) => call("new_project", a);
   open_project = (a: unknown) => call("open_project", a);
+  profile = (a: unknown) => call("profile", a);
   character = (a: unknown) => call("character", stageFiles(a));
   characters = () => call("characters", {});
   character_edit = (a: unknown) => call("character_edit", a);
