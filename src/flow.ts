@@ -426,7 +426,9 @@ async function pickAspect(page: Page, ratio: string, scope?: Locator): Promise<v
     throw new Error(`Flow has no ${ratio} aspect ratio here. It offered: ${offered.map((t) => t.replace(/\s+/g, " ").trim()).join(", ")}`);
   }
   await item.click();
-  await pause(page, 500);
+  // In a freshly opened agent "Image defaults" panel the button's label catches up ~0.75 s after the pick (measured
+  // 2026-12-15), so a single read at 500 ms saw the old ratio and failed batches whose ratio had in fact been switched.
+  for (let waited = 0; waited < 4000 && (await current()) !== ratio; waited += 250) await pause(page, 250);
   if ((await current()) !== ratio) throw new Error(`Flow did not switch the aspect ratio to ${ratio} (it shows ${await current()}).`);
 }
 
