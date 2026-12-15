@@ -2510,6 +2510,9 @@ export async function createProject(title?: string): Promise<{ id: string; url: 
   const page = await getFlowPage();
   await page.goto(inEnglish("https://flow.google.com/"), { waitUntil: "domcontentloaded" });
   const button = page.getByRole("button", { name: /new project/i }).first();
+  // Flow's 2026-12-15 home page moved "New project" behind its "Projects" tab (next to Quick Flows / Academy).
+  const onHome = await button.waitFor({ state: "visible", timeout: 8_000 }).then(() => true, () => false);
+  if (!onHome) await page.getByRole("button", { name: /^Projects$/ }).first().click().catch(() => undefined);
   await button.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {
     throw new Error("Flow's home page shows no \"New project\" button. Check the Flow window is signed in.");
   });
