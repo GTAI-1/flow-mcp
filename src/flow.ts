@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
@@ -572,22 +573,138 @@ export function stageCopy(file: string, dest: string): void {
   }
 }
 
-// Uploads under a unique filename so the asset can be picked unambiguously afterwards.
-// "asset:<name>" refers to something already in the Flow project (image, video, character) and skips the upload.
-async function uploadAsset(page: Page, job: Job, file: string, label: string): Promise<string> {
-  if (file.startsWith(ASSET_PREFIX)) return file.slice(ASSET_PREFIX.length).trim();
+// ---- Uploads, once per project ---------------------------------------------------------------------------------------
+// Every job used to upload its frames and references again as fm-<job id>-<label>, so one approved still sat in the
+// project five or six times (2026-12-15, the user: "if the file is already there it should not be uploaded again").
+// An upload is now named after its CONTENT, fm-<first 12 hex of sha256>.<ext>, so the same bytes always get the same
+// title, and HOME/uploads.json remembers which titles each project already holds. A remembered or visible title is
+// attached straight away; if Flow no longer lists it (deleted), the file is uploaded again. Agent references keep a
+// readable label after the hash (fm-<hash>-<label>), because the agent reads those names.
+const UPLOADS_FILE = join(HOME_DIR, "uploads.json");
+type UploadBook = Record<string, Record<string, string>>;
+
+function readUploadBook(): UploadBook {
+  try {
+    return JSON.parse(readFileSync(UPLOADS_FILE, "utf8")) as UploadBook;
+  } catch {
+    return {};
+  }
+}
+
+function noteUpload(project: string, key: string, title: string | undefined): void {
+  const book = readUploadBook();
+  const entries = (book[project] ??= {});
+  if (title) entries[key] = title;
+  else delete entries[key];
+  mkdirSync(HOME_DIR, { recursive: true });
+  writeFileSync(UPLOADS_FILE, JSON.stringify(book, null, 2));
+}
+
+const projectOf = (page: Page) => page.url().match(/\/project\/([0-9a-f-]{36})/)?.[1] ?? "unknown";
+
+// The title an upload of this file gets: the same bytes give the same title wherever the file lives (a reference
+// copied off the Desktop, a last frame extracted again from the same clip).
+export function uploadTitle(file: string, label?: string): { key: string; title: string } {
+  const hash = createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 12);
+  const tag = label ? `-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24)}` : "";
+  return { key: hash + tag, title: `fm-${hash}${tag}${extname(file).toLowerCase()}` };
+}
+
+// Whether a finished upload with this title is in the part of the grid that is rendered.
+async function titleShowing(page: Page, title: string): Promise<boolean> {
+  return page
+    .evaluate((t) => [...document.querySelectorAll("flow-grid-tile-container")].some((e) => e.getAttribute("aria-label") === t && !!e.querySelector("[data-media-id]")), title)
+    .catch(() => false);
+}
+
+interface Staged {
+  title: string;
+  key: string;
+  project: string;
+  path: string;
+  // The project is believed to hold it already (remembered, or seen in the grid).
+  known: boolean;
+}
+
+// Copies the file into staging under its content title and decides whether the project already has it. Hashing the
+// staged copy, not the original, keeps the Desktop workaround in stageCopy.
+async function stageUpload(page: Page, file: string, label?: string): Promise<Staged> {
   if (!existsSync(file)) throw new Error(`File not found: ${file}`);
-  const name = `fm-${job.id}-${label}${extname(file).toLowerCase()}`;
-  const staged = join(mkdtempSync(join(tmpdir(), "flow-mcp-")), name);
-  stageCopy(file, staged);
+  const dir = mkdtempSync(join(tmpdir(), "flow-mcp-"));
+  const first = join(dir, `staged${extname(file).toLowerCase()}`);
+  stageCopy(file, first);
+  const { key, title } = uploadTitle(first, label);
+  const path = join(dir, title);
+  renameSync(first, path);
+  const project = projectOf(page);
+  const known = !!readUploadBook()[project]?.[key] || (await titleShowing(page, title));
+  return { title, key, project, path, known };
+}
+
+// Uploads a staged file (Flow names the asset after the file) and waits until Flow has processed it.
+async function uploadStaged(page: Page, s: Staged): Promise<string> {
   await scrollToTop(page);
   await page.getByRole("button", { name: "Add media menu" }).click();
   const chooser = page.waitForEvent("filechooser", { timeout: 10_000 });
   await page.getByRole("menuitem", { name: "Upload", exact: true }).click();
-  await (await chooser).setFiles(staged);
-  await waitForUpload(page, name, 90_000);
-  return name;
+  await (await chooser).setFiles(s.path);
+  await waitForUpload(page, s.title, 90_000);
+  noteUpload(s.project, s.key, s.title);
+  return s.title;
 }
+
+const noteReuse = (job: Job | undefined, title: string) => {
+  if (job) job.note = [job.note, `reused ${title} already in the project`].filter(Boolean).join(" · ");
+};
+
+// Attaches a local file (or "asset:<title>") through a picker opener (Start, End, Add ingredients). A file the
+// project already holds is attached without uploading; if Flow does not list it any more, it is uploaded again.
+async function attachFile(page: Page, job: Job | undefined, file: string, opener: Locator): Promise<string> {
+  if (file.startsWith(ASSET_PREFIX)) {
+    const name = file.slice(ASSET_PREFIX.length).trim();
+    await attachAsset(page, opener, name);
+    return name;
+  }
+  const staged = await stageUpload(page, file);
+  if (staged.known) {
+    const attached = await attachAsset(page, opener, staged.title).then(
+      () => true,
+      () => false,
+    );
+    if (attached) {
+      noteReuse(job, staged.title);
+      return staged.title;
+    }
+    // Not in Flow's list any more (deleted, or out of reach): close the picker and upload it again.
+    await page.keyboard.press("Escape").catch(() => undefined);
+    await clearBackdrops(page);
+    noteUpload(staged.project, staged.key, undefined);
+  }
+  await uploadStaged(page, staged);
+  await attachAsset(page, opener, staged.title);
+  return staged.title;
+}
+
+// Makes sure a local file is in the project and returns its title, without attaching it (agent references, which the
+// agent composer attaches later). A remembered title that is not in sight is looked for down the grid first.
+async function ensureUploaded(page: Page, job: Job | undefined, file: string, label?: string): Promise<string> {
+  if (file.startsWith(ASSET_PREFIX)) return file.slice(ASSET_PREFIX.length).trim();
+  const staged = await stageUpload(page, file, label);
+  if (staged.known) {
+    const there =
+      (await titleShowing(page, staged.title)) || (await scanGrid(page, (assets) => assets.some((a) => a.name === staged.title))).some((a) => a.name === staged.title);
+    await scrollToTop(page);
+    if (there) {
+      noteReuse(job, staged.title);
+      return staged.title;
+    }
+    noteUpload(staged.project, staged.key, undefined);
+  }
+  return uploadStaged(page, staged);
+}
+
+// For scripts/test-uploads.mjs, which drives these against a stand-in of Flow's upload menu and picker.
+export const uploadInternals = { attachFile, ensureUploaded, UPLOADS_FILE };
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -1408,10 +1525,10 @@ async function composeAndStart(job: Job): Promise<Slot[]> {
   }
 
   if (s.first_frame) {
-    await attachAsset(page, page.getByRole("button", { name: "Start", exact: true }), await uploadAsset(page, job, s.first_frame, "start"));
+    await attachFile(page, job, s.first_frame, page.getByRole("button", { name: "Start", exact: true }));
   }
   if (s.last_frame) {
-    await attachAsset(page, page.getByRole("button", { name: "End", exact: true }), await uploadAsset(page, job, s.last_frame, "end"));
+    await attachFile(page, job, s.last_frame, page.getByRole("button", { name: "End", exact: true }));
   }
   // Flow's composer offers Frames OR Ingredients, never both: a clip with first/last frames cannot also carry
   // reference images. The frames already pin the look, so the references are dropped and the job says so.
@@ -1422,9 +1539,8 @@ async function composeAndStart(job: Job): Promise<Slot[]> {
       .join(" · ");
     s.reference_images = [];
   }
-  for (const [i, ref] of (s.reference_images ?? []).entries()) {
-    const name = await uploadAsset(page, job, ref, `ref${i + 1}`);
-    await attachAsset(page, page.getByRole("button", { name: "Add ingredients to the prompt box" }), name);
+  for (const ref of s.reference_images ?? []) {
+    await attachFile(page, job, ref, page.getByRole("button", { name: "Add ingredients to the prompt box" }));
   }
   const wanted = (s.reference_images ?? []).length;
   if (wanted) {
@@ -2632,7 +2748,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
       for (const [k, r] of s.agent_refs.entries()) {
         step(job, `uploading reference ${k + 1} of ${s.agent_refs.length} (${r.name})`);
         const label = r.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || `ref${k + 1}`;
-        assets.push(await uploadAsset(page, job, r.image, label));
+        assets.push(await ensureUploaded(page, job, r.image, label));
       }
       s.agent_ref_assets = assets;
     }

@@ -844,3 +844,15 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   (stand-in grid in a throwaway headless Chrome). NOT yet seen live: how many generations Flow accepts at once on
   this plan (and what it shows past that), how soon a new image tile appears after Start (submit waits up to 60 s
   for it), and whether an x2 video makes one tile or two (a count that stops growing for 12 s is accepted).
+- UPLOADS ONCE PER PROJECT (2026-12-15, the user: "if the file is already there it should not be uploaded again" -
+  one approved elf still sat in the project 5-6 times as fm-<job>-ref1, fm-<job>-start...). Uploads are now named
+  by CONTENT: fm-<first 12 hex of sha256>.<ext> (agent references fm-<hash>-<label>.<ext>, the agent reads the name),
+  and HOME/uploads.json maps project id -> hash -> title. attachFile (frames, references) attaches a remembered title,
+  or one showing in the grid if the memory file is lost, without uploading; if Flow's picker no longer lists it
+  (deleted), it presses Escape, forgets it, uploads and attaches. ensureUploaded (agent references) checks the
+  rendered grid, then scanGrid, before re-uploading. Hashing the staged copy keeps stageCopy's Desktop workaround.
+  Clip frames re-extracted by ffmpeg are byte-identical (checked on a real clip), so chained jobs reuse too. Checked:
+  scripts/test-uploads.mjs (stand-in upload menu, grid and picker in a throwaway Chrome, scratch home): reuse across
+  jobs and paths, lost memory file, deleted asset, agent refs, a second project. NOT yet seen live: Flow's picker
+  finding an OLDER upload far down a long asset list (this branch's picker code has no search box); if it cannot,
+  the fallback uploads again, so nothing breaks but that file is duplicated once.
