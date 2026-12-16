@@ -873,3 +873,8 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   (no wasted Retry). Verified live, 0 credits: an x2 and an x1 image rendering together in a separate tab
   (FLOW_MCP_TAB) -> all three renamed and downloaded, in order. Flow shortens long auto titles in aria-label with "…",
   so title lookups strip it and match by prefix.
+- THE USER'S DOWNLOADS WERE TAKEN AS SCENES (2026-12-16): waitForDownloadedFile accepted ANY new file in ~/Downloads, so
+  videos the user saved in their browser during a job were moved into the films folder as scene-05/06 and clip-01/02
+  (byte-identical to the user's re-downloads). From ~/Downloads only Flow-shaped names (..._<8 hex>.<ext>) are taken now;
+  our own download folder is unrestricted. A file the user saves from Flow by hand mid-job still matches. Checked by
+  scripts/test-downloads.mjs; not seen live with a reset download override.

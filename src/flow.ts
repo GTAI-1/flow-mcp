@@ -839,6 +839,12 @@ function downloadsNow(): Set<string> {
   return seen;
 }
 
+// ~/Downloads is the user's own folder, and they download things there while we work. Any new file used to count as
+// ours, so their videos ("video.mp4", a music visualizer) were MOVED into the films folder as finished scenes
+// (2026-12-16, four files, byte-identical). Out there only a name of Flow's own shape is ours:
+// <title with underscores>_<first 8 hex of the media id>.<ext>, plus Chrome's " (1)" for a repeat.
+const FLOW_FILE_NAME = /_[0-9a-f]{8}(?: ?\(\d+\))?\.(?:mp4|jpe?g|png|webp|gif|zip)$/i;
+
 // Waits for a file to finish arriving in our download directory and returns it.
 async function waitForDownloadedFile(page: Page, before: Set<string>, timeoutMs: number): Promise<string> {
   const deadline = Date.now() + timeoutMs;
@@ -853,6 +859,7 @@ async function waitForDownloadedFile(page: Page, before: Set<string>, timeoutMs:
       if (!existsSync(dir)) continue;
       for (const f of readdirSync(dir)) {
         if (before.has(`${dir}/${f}`) || f.endsWith(".crdownload") || f.startsWith(".")) continue;
+        if (dir === SYSTEM_DOWNLOADS && !FLOW_FILE_NAME.test(f)) continue;
         candidates.push(join(dir, f));
       }
     }
@@ -3034,3 +3041,6 @@ export async function openProject(id: string): Promise<{ id: string; url: string
   if (new URL(page.url()).pathname !== url.pathname) throw new Error("Flow redirected away from the requested project.");
   return { id, url: url.href, title: await name.inputValue() };
 }
+
+// For scripts/test-downloads.mjs.
+export const downloadInternals = { downloadsNow, waitForDownloadedFile, DOWNLOAD_DIR, SYSTEM_DOWNLOADS };
