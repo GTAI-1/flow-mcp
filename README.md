@@ -223,8 +223,9 @@ Output lands in `~/flow-mcp-out/<project>/scene-NN.ext`.
 ### Narration voices
 
 `flow_narrate` uses **Kokoro** by default: a free voice that runs on your own computer, with no key, no daily
-limit and no length cap. Pick any of its 28 English voices (American and British) and a speed. The first take
-downloads its model once (326 MB, about a minute); after that a take records in a couple of seconds.
+limit and no length cap. Pick any of its 28 English voices (American and British) and a speed. It is not part of
+`npm install`: the first take downloads it once (about 500 MB, the voice engine and its model, a minute or two)
+into `~/.flow-mcp`; after that a take records in a couple of seconds.
 
 #### Google's voices (optional)
 
@@ -267,6 +268,8 @@ build."* Then fully quit and reopen your assistant app so it loads the new versi
 ---
 
 ## Licence and risk
+
+Released under the [ISC licence](LICENSE).
 
 This automates Flow's web interface. It can break whenever Google changes that interface, and
 automated use may be against Google's terms of service. Use it on your own account, at your own

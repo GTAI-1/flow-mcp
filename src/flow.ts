@@ -529,12 +529,15 @@ async function applySettings(page: Page, job: Job): Promise<number> {
   await pickRadio(page, `x${s.variants ?? 1}`);
   await pause(page, 600);
   // The quote is "<N> credits". Low balances add an "Add AI credits" banner link that the old /credits?$/ also matched.
-  const costText = await page.getByRole("link", { name: /^\d[\d,]*\s+credits?$/ }).first().innerText();
+  const costText = await page.getByRole("link", { name: QUOTE_LINK }).first().innerText();
   const cost = Number(costText.match(/\d+/)?.[0] ?? NaN);
   await closeSettings(page);
   if (Number.isNaN(cost)) throw new Error(`Could not read the credit cost from Flow ("${costText}").`);
   return cost;
 }
+
+// The quote is a credit-price link, not the low-balance "Add AI credits" banner.
+export const QUOTE_LINK = /^\d[\d,]*\s+credits?$/;
 
 const ASSET_PREFIX = "asset:";
 
@@ -888,7 +891,7 @@ async function hoverTile(page: Page, tile: Locator, settleMs = 900): Promise<voi
 // Chrome's "allowAndName" writes each download under a bare id with NO extension, so there is nothing to copy from
 // the filename and everything was landing as .mp4 - including stills, which arrived as clip-01.mp4. Read the first
 // bytes instead and name the file after what it actually is.
-function extensionOf(file: string): string {
+export function extensionOf(file: string): string {
   const head = Buffer.alloc(12);
   const fd = openSync(file, "r");
   try {

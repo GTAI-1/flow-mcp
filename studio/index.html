@@ -710,7 +710,7 @@ function renderNarrate() {
   $("#n_speedOut").textContent = `${((S.narrate.speed ?? 100) / 100).toFixed(2)}×`;
   $("#n_engineNote").innerHTML = kokoro
     ? `A free voice that runs on ${PLACE.computer}: no key, no daily limit, any length. ` +
-      (VOICES.kokoro_ready ? "Ready." : `The first take downloads it once (${VOICES.kokoro_mb ?? 326} MB, about a minute).`)
+      (VOICES.kokoro_ready ? "Ready." : `The first take downloads it once (${VOICES.kokoro_mb ?? 496} MB, a minute or two).`)
     : VOICES.gemini_ready
     ? "Google's own text-to-speech — the same voices Flow uses, free on the AI Studio tier with a daily limit, and no Flow credits. If the limit runs out, the take is recorded with Kokoro."
     : `<b>Needs a free key.</b> Get one at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> and paste it below. Same voices as Flow, free, no length limit.`;
