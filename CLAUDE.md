@@ -826,6 +826,59 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   agent set to 2.1, a 4:5 batch -> agent switched to 3, images 1817x2272 (2.1 gave 928x1152), 3 of 3 in order.
   The user's Flow tab disappeared during testing on 2026-12-07 AND 2026-12-08 (no MCP code closes tabs); both times
   it was reopened on Flow's home page with PUT <cdp>/json/new.
+- PARALLEL GENERATIONS (2026-12-15, the user's request: 7 keyframes + 3 clips took ~40 min one at a time). A plain
+  generation is now SUBMIT (settings, frames, references, quote vs max_credits, Start generation, claim the new tiles)
+  then FINISH (watch, Retry, rename, download). The queue serialises submits, leaves a random FLOW_MCP_SUBMIT_GAP_MIN_S
+  -MAX_S (4-9 s) gap between them and keeps up to FLOW_MCP_MAX_INFLIGHT (4) rendering; =1 brings back one at a time.
+  FLOW_MCP_PAUSE_MIN_S/MAX_S (the old 25-70 s rest) are gone. chain_from / reference_from and a first/last frame
+  that names another queued job's output_dir/file_stem wait for that job. Edit, extend, continue and agent jobs are
+  exclusive: they start once nothing renders and hold back everything queued behind them. Every page touch while
+  jobs render (submit, grid read, Retry, rename, download) goes through one FIFO lock, `withPage` - never nest it.
+  TILE ATTRIBUTION: tiles have no key tying them to their Start press (mapped read-only on the live grid: only
+  aria-label, data-media-id on images, a signed thumbnail on videos), and concurrent videos can share a title. So it
+  is by ORDER: newest first, each submit's tiles land on top, Flow's Retry puts the new render on top. `wave` holds a
+  slot per tile made since the queue was last idle; the k-th generation tile from the top (fm- uploads, collections,
+  scenes skipped; down to the wave's anchor, minus old id-less failed tiles that sat above it) is the k-th slot from
+  the end. If the count does not add up (a tile started by hand), jobs wait and fail after 3 min with a pointer to
+  flow_download rather than guess. Each finished tile is tagged (data-fm-slot) before rename/download, so two
+  "Cat on a fence" clips cannot be swapped. Checked: scripts/test-queue.mjs (fake runner) and scripts/test-slots.mjs
+  (stand-in grid in a throwaway headless Chrome). NOT yet seen live: how many generations Flow accepts at once on
+  this plan (and what it shows past that), how soon a new image tile appears after Start (submit waits up to 60 s
+  for it), and whether an x2 video makes one tile or two (a count that stops growing for 12 s is accepted).
+- UPLOADS ONCE PER PROJECT (2026-12-15, the user: "if the file is already there it should not be uploaded again" -
+  one approved elf still sat in the project 5-6 times as fm-<job>-ref1, fm-<job>-start...). Uploads are now named
+  by CONTENT: fm-<first 12 hex of sha256>.<ext> (agent references fm-<hash>-<label>.<ext>, the agent reads the name),
+  and HOME/uploads.json maps project id -> hash -> title. attachFile (frames, references) attaches a remembered title,
+  or one showing in the grid if the memory file is lost, without uploading; if Flow's picker no longer lists it
+  (deleted), it presses Escape, forgets it, uploads and attaches. ensureUploaded (agent references) checks the
+  rendered grid, then scanGrid, before re-uploading. Hashing the staged copy keeps stageCopy's Desktop workaround.
+  Clip frames re-extracted by ffmpeg are byte-identical (checked on a real clip), so chained jobs reuse too. Checked:
+  scripts/test-uploads.mjs (stand-in upload menu, grid and picker in a throwaway Chrome, scratch home): reuse across
+  jobs and paths, lost memory file, deleted asset, agent refs, a second project. NOT yet seen live: Flow's picker
+  finding an OLDER upload far down a long asset list (this branch's picker code has no search box); if it cannot,
+  the fallback uploads again, so nothing breaks but that file is duplicated once.
+- "FLOW'S TILE MENU DID NOT OPEN" (2026-12-15, with FLOW_MCP_MAX_INFLIGHT=2): an x2 image job and a first+last-frame clip
+  finished in Flow, were never renamed, and failed at download, while flow_download fetched both by title at once (an
+  earlier x2 job had also left v1 un-renamed). The live grid afterwards showed BOTH images of the x2 job finished (not
+  one), and the mouse still parked on one with its toolbar (`more_vert`) showing. Cause: renameTile and downloadTile
+  checked for the menu item with `isVisible({ timeout })`, which never waits, so with other clips rendering the menu
+  came a moment too late. Reproduced against a stand-in whose menu opens 1.5 s late. Now openTileMenu: real pointer
+  move onto the tile, More options (right-click only when the toolbar never shows), a real wait for the item, three
+  tries with the pointer taken off the tile in between; an error tile says "failed in Flow" and a menu without the
+  item says what it offered. renameTile returns true only once a tile with the new title is in the grid. Downloads: the
+  take is picked by pickTake (the slot's own tile, else any finished take of the same job - Flow does not keep a job's
+  takes in a fixed order, so a failed take must never be picked), each take succeeds or fails on its own (the note
+  says "not downloaded: ..." and which takes failed in Flow, with Flow's reason), and when the queue's route fails the
+  take is found again from the top of the grid by media id or title and downloaded the way flow_download does.
+  "This result was blocked because it may include a minor in an unsafe context" is now treated as a policy refusal
+  (no wasted Retry). Verified live, 0 credits: an x2 and an x1 image rendering together in a separate tab
+  (FLOW_MCP_TAB) -> all three renamed and downloaded, in order. Flow shortens long auto titles in aria-label with "…",
+  so title lookups strip it and match by prefix.
+- THE USER'S DOWNLOADS WERE TAKEN AS SCENES (2026-12-16): waitForDownloadedFile accepted ANY new file in ~/Downloads, so
+  videos the user saved in their browser during a job were moved into the films folder as scene-05/06 and clip-01/02
+  (byte-identical to the user's re-downloads). From ~/Downloads only Flow-shaped names (..._<8 hex>.<ext>) are taken now;
+  our own download folder is unrestricted. A file the user saves from Flow by hand mid-job still matches. Checked by
+  scripts/test-downloads.mjs; not seen live with a reset download override.
 - KOKORO ENGINE ON FIRST USE (2026-12-14, after an outside audit pointed at install size): kokoro-js and
   @huggingface/transformers (with onnxruntime, ~460 MB of a 477 MB node_modules) are no longer dependencies. The first
   take runs `npm install` (npm-cli.js beside process.execPath, npm_* env stripped, node's folder first on PATH) of the

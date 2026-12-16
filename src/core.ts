@@ -8,8 +8,9 @@ import { KOKORO_DEFAULT_VOICE, KOKORO_MB, KOKORO_VOICES, kokoroReady, speakWithK
 import { extractFirstFrame, extractFrameAt, extractLastFrame } from "./chain.js";
 import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { presenter } from "./presenter.js";
-import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration } from "./flow.js";
+import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, openProject, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, submitGeneration } from "./flow.js";
 import { JobQueue, type Job } from "./queue.js";
+import { activeProfile, listProfiles, switchProfile } from "./chrome.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
 
@@ -17,6 +18,7 @@ export const OUTPUT_ROOT = process.env.FLOW_MCP_OUTPUT ?? join(homedir(), "flow-
 const words = (s: string) => s.split(/[^a-z0-9]+/i).filter((w) => w.length > 3).map((w) => w.toLowerCase());
 
 export const projectDir = (project: string) => resolve(OUTPUT_ROOT, project.replace(/[^\w.-]+/g, "_"));
+const FLOW_PROJECT = /^(?:https:\/\/flow\.google\.com\/project\/)?([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:[/?#].*)?$/i;
 
 const sceneSchema = z.object({
   prompt: z.string().min(1).describe("Full English prompt for one clip: action, shot and camera move, location, style, light, sound."),
@@ -401,6 +403,14 @@ export const shapes = {
   new_project: {
     title: z.string().max(80).optional().describe("Name for the new project, e.g. 'Desk lamp UGC ad'. Default: Flow's own date-and-time name."),
   },
+  profile: {
+    name: z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/i, "Letters, digits, - and _ only.").optional()
+      .describe("Profile to switch to (a new name makes a new empty profile). Leave out to list profiles and see the active one."),
+  },
+  open_project: {
+    project: z.string().trim().regex(FLOW_PROJECT, "Use a Google Flow project link or its project ID.")
+      .describe("Google Flow project link or project ID."),
+  },
   character: {
     name: z.string().min(1).max(60).describe("Character name; scenes then reference it as 'asset:<name>' in reference_images."),
     describe: z
@@ -456,6 +466,8 @@ export interface Core {
   voices(): Promise<unknown>;
   narrate(a: Args<"narrate">): Promise<unknown>;
   new_project(a: Args<"new_project">): Promise<unknown>;
+  open_project(a: Args<"open_project">): Promise<unknown>;
+  profile(a: Args<"profile">): Promise<unknown>;
   character(a: Args<"character">): Promise<unknown>;
   characters(): Promise<unknown>;
   character_edit(a: Args<"character_edit">): Promise<unknown>;
@@ -521,12 +533,13 @@ export class LocalCore implements Core {
     if (job.params.agent_scenes) return runAgentBatch(job);
     if (job.params.edit_asset) return runEdit(job);
     if (job.params.extend_asset) return runExtend(job);
-    return runGeneration(job);
+    // A plain generation only submits here; the queue goes on to the next job while Flow renders it.
+    return submitGeneration(job);
   });
 
   async status({ detailed }: Args<"status">) {
     const flow = await getFlowState(detailed && !this.queue.busy);
-    return { flow, pacing: this.queue.pausedReason, output_root: OUTPUT_ROOT, jobs: this.queue.list().map(jobView) };
+    return { flow, pacing: this.queue.pausedReason, rendering: this.queue.rendering, output_root: OUTPUT_ROOT, jobs: this.queue.list().map(jobView) };
   }
 
   async generate({ project, scenes }: Args<"generate">) {
@@ -603,6 +616,7 @@ export class LocalCore implements Core {
     return {
       finished: jobs.every((j) => j.status !== "queued" && j.status !== "running"),
       pacing: this.queue.pausedReason,
+      rendering: this.queue.rendering,
       jobs: jobs.map(jobView),
     };
   }
@@ -805,9 +819,26 @@ export class LocalCore implements Core {
   }
 
   async new_project({ title }: Args<"new_project">) {
-    if (this.queue.busy) throw new Error(BUSY);
-    const made = await createProject(title);
+    const made = await this.queue.changeProject(() => createProject(title));
     return { ...made, note: "The Flow window now has this empty project open; every generation goes into it. Characters belong to a project, so make them again here." };
+  }
+
+  async profile({ name }: Args<"profile">) {
+    if (!name) return { active: activeProfile(), profiles: listProfiles() };
+    if (this.queue.busy) throw new Error(BUSY);
+    const r = await switchProfile(name);
+    return {
+      ...r,
+      note: r.new_profile
+        ? "A new Chrome window opened on an empty profile. The user signs in to Google there themselves; then call flow_status, and open or create a project (projects belong to the account)."
+        : "The Flow Chrome now runs on this profile. Projects belong to the account: open one of this account's projects before generating.",
+    };
+  }
+
+  async open_project({ project }: Args<"open_project">) {
+    const id = FLOW_PROJECT.exec(project)?.[1]?.toLowerCase();
+    if (!id) throw new Error("Use a Google Flow project link or its project ID.");
+    return this.queue.changeProject(() => openProject(id));
   }
 
   async character(a: Args<"character">) {

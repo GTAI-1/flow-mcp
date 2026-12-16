@@ -101,7 +101,7 @@ server.registerTool(
   {
     title: "Queue Flow generations",
     description:
-      "Queue one clip or image per scene in the open Flow project. Runs one at a time with human-like pauses and spends the user's Google AI credits (per video, at 720p: Omni 1.2 Flash 3 a second up to 10 s and 6 a second after, so 30 for 10 s and 60 for 15 s; at 360p a third of that; Veo 3.1 Lite 10; images 0). Each scene is checked against max_credits using Flow's own quote before anything is spent. Returns job ids immediately; use flow_wait for results.",
+      "Queue one clip or image per scene in the open Flow project. Submits scenes one after another a few seconds apart and lets Flow render up to 4 at once (FLOW_MCP_MAX_INFLIGHT); a scene that chains from or uses another scene's output waits for it. Spends the user's Google AI credits (per video, at 720p: Omni 1.2 Flash 3 a second up to 10 s and 6 a second after, so 30 for 10 s and 60 for 15 s; at 360p a third of that; Veo 3.1 Lite 10; images 0). Each scene is checked against max_credits using Flow's own quote before anything is spent. Returns job ids immediately; use flow_wait for results.",
     inputSchema: shapes.generate,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
@@ -258,6 +258,29 @@ server.registerTool(
     annotations: { openWorldHint: true },
   },
   (args) => reply(patient("flow_new_project", core.new_project(args))),
+);
+
+server.registerTool(
+  "flow_open_project",
+  {
+    title: "Open an existing Flow project",
+    description: "Open a Google Flow project by link or project ID. The selected project becomes the destination for subsequent generations. Wait for any queued jobs first.",
+    inputSchema: shapes.open_project,
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_open_project", core.open_project(args))),
+);
+
+server.registerTool(
+  "flow_profile",
+  {
+    title: "Switch Flow Chrome profile",
+    description:
+      "List the Flow Chrome profiles (one Google account each) or switch to one the USER names. Switching closes the Flow Chrome and reopens it on that profile; a new profile starts empty and the user signs in there themselves. Only switch when the user asks for a profile; never switch on your own because Flow refused or flagged a generation. Wait for queued jobs first.",
+    inputSchema: shapes.profile,
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_profile", core.profile(args))),
 );
 
 server.registerTool(
