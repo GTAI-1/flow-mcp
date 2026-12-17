@@ -107,8 +107,10 @@ const agentToggle = (page: Page) => page.getByRole("button", { name: /^(Flow )?A
 
 // The agent's own image model, set to the requested model or the newest Nano Banana by default. Best effort: a batch never fails over it.
 // Since 2026-11-21 it is a radio group "Model" inside the "Image defaults" sub-panel (radios "🍌 Nano Banana 2.1" ...).
-async function pickAgentImageModel(page: Page, model?: string): Promise<void> {
-  const group = page.locator("flow-agent-panel").getByRole("radiogroup", { name: "Model" });
+// Since 2026-12-17 (unified composer), Image defaults opens inside dialog "Settings" (tabpanel "Agent").
+async function pickAgentImageModel(page: Page, model?: string, scope?: Locator): Promise<void> {
+  const host = scope ?? page.locator("flow-agent-panel").or(page.getByRole("dialog", { name: "Settings" })).first();
+  const group = host.getByRole("radiogroup", { name: "Model" });
   const radios = group.getByRole("radio");
   if (!(await radios.first().isVisible().catch(() => false))) return;
   // The radios are bare <input>s named by their <label>: no aria-label, no text of their own, so reading attributes gave
@@ -147,6 +149,16 @@ async function closeAgentSettings(page: Page): Promise<void> {
     await clearBackdrops(page);
     await back.click({ timeout: 5000 }).catch(() => {});
     await pause(page, 800);
+  }
+  const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+  if (await settingsDialog.isVisible().catch(() => false)) {
+    await settingsDialog.getByRole("button", { name: "Close", exact: true }).click({ timeout: 4000 }).catch(() => page.keyboard.press("Escape"));
+    await pause(page, 500);
+  }
+  const agentDialog = page.getByRole("dialog", { name: "Agent settings" });
+  if (await agentDialog.isVisible().catch(() => false)) {
+    await page.keyboard.press("Escape");
+    await pause(page, 400);
   }
 }
 
@@ -381,8 +393,41 @@ async function waitForNewMedia(page: Page, before: string[], count: number, time
   throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Flow to finish.`);
 }
 
+// Flow's December 2026 unified composer replaces the separate "Flow Agent" switch with an Agent-by-default chat bar
+// ("Describe your goal, @ to add media, / for direct prompting" + "Agent settings, Standard"). Direct generation is
+// entered with slash commands (/image, /video, /animate), which reveal "Settings trigger" and "Remove command".
+async function isUnifiedComposer(page: Page): Promise<boolean> {
+  if (await agentToggle(page).isVisible().catch(() => false)) return false;
+  return (
+    (await page.getByRole("button", { name: /^Agent settings/ }).isVisible().catch(() => false)) ||
+    (await page.getByRole("button", { name: "Remove command" }).isVisible().catch(() => false))
+  );
+}
+
+async function clearDirectCommand(page: Page): Promise<void> {
+  const remove = page.getByRole("button", { name: "Remove command" });
+  if (await remove.isVisible().catch(() => false)) {
+    await remove.click({ timeout: 4000 }).catch(() => {});
+    await pause(page, 400);
+  }
+}
+
+async function selectDirectCommand(page: Page, cmd: "/image" | "/video" | "/animate"): Promise<void> {
+  await clearDirectCommand(page);
+  const box = composerBox(page);
+  await box.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await pause(page, 200);
+  await page.keyboard.type(cmd, { delay: 15 });
+  await pause(page, 500);
+  await page.keyboard.press("Enter");
+  await settingsTrigger(page).waitFor({ state: "visible", timeout: 8000 });
+  await pause(page, 400);
+}
+
 async function openSettings(page: Page): Promise<void> {
-  const probe = page.getByRole("radio", { name: "Image", exact: true });
+  const probe = page.getByRole("radio", { name: "x1", exact: true });
   for (let attempt = 0; attempt < 3; attempt++) {
     if (await probe.isVisible().catch(() => false)) return;
     await settingsTrigger(page).click();
@@ -521,9 +566,17 @@ async function closeSettings(page: Page): Promise<void> {
 async function applySettings(page: Page, job: Job): Promise<number> {
   const s = job.params;
   const framesMode = Boolean(s.first_frame || s.last_frame);
+  if (await isUnifiedComposer(page)) {
+    const cmd = s.type === "image" ? "/image" : framesMode ? "/animate" : "/video";
+    await selectDirectCommand(page, cmd);
+  }
   await openSettings(page);
-  await pickRadio(page, s.type === "image" ? "Image" : "Video");
-  if (s.type === "video") await pickRadio(page, framesMode ? "Frames" : "Ingredients");
+  // Old composer exposes Image/Video + Frames/Ingredients radios inside the popover; the unified composer already
+  // selected the mode via /image, /video, or /animate.
+  if (await page.getByRole("radio", { name: "Image", exact: true }).isVisible().catch(() => false)) {
+    await pickRadio(page, s.type === "image" ? "Image" : "Video");
+    if (s.type === "video") await pickRadio(page, framesMode ? "Frames" : "Ingredients");
+  }
   // Model before shape: on Nano Banana 2.1 a new shape (21:9 ...) hides the model menu, which would leave a job on 2.1
   // when the newest (Nano Banana 3 since 2026-12-08) keeps every shape and its menu.
   const model = s.type === "image" && LEGACY_IMAGE_MODEL.test(s.model ?? "") ? LATEST_IMAGE_MODEL : s.model;
@@ -590,10 +643,26 @@ async function uploadAsset(page: Page, job: Job, file: string, label: string): P
   const staged = join(mkdtempSync(join(tmpdir(), "flow-mcp-")), name);
   stageCopy(file, staged);
   await scrollToTop(page);
-  await page.getByRole("button", { name: "Add media menu" }).click();
-  const chooser = page.waitForEvent("filechooser", { timeout: 10_000 });
-  await page.getByRole("menuitem", { name: "Upload", exact: true }).click();
-  await (await chooser).setFiles(staged);
+  const addMedia = page.getByRole("button", { name: "Add media menu" });
+  if (await addMedia.isVisible().catch(() => false)) {
+    await addMedia.click();
+    const chooser = page.waitForEvent("filechooser", { timeout: 10_000 });
+    await page.getByRole("menuitem", { name: "Upload", exact: true }).click();
+    await (await chooser).setFiles(staged);
+  } else {
+    // Unified composer (2026-12-17): "Add media menu" moved into the picker's "Upload media" button.
+    const opener = (await page.getByRole("button", { name: "Add ingredients to the prompt box" }).isVisible().catch(() => false))
+      ? page.getByRole("button", { name: "Add ingredients to the prompt box" })
+      : page.getByRole("button", { name: "Start", exact: true });
+    await opener.click();
+    const uploadBtn = page.getByRole("button", { name: "Upload media" });
+    await uploadBtn.waitFor({ state: "visible", timeout: 8000 });
+    const chooser = page.waitForEvent("filechooser", { timeout: 10_000 });
+    await uploadBtn.click();
+    await (await chooser).setFiles(staged);
+    await page.keyboard.press("Escape");
+    await pause(page, 400);
+  }
   await waitForUpload(page, name, 90_000);
   return name;
 }
@@ -653,7 +722,7 @@ export async function attachAsset(page: Page, opener: Locator, assetName: string
 // The composer's prompt box. A Tool opened beside the grid keeps its own "Tool Builder" box alive in the page
 // (flow-applet-keep-alive, seen 2026-12-06), so a bare ".ProseMirror" can match two boxes; the composer is the one
 // inside the project page.
-const composerBox = (page: Page) => page.locator("flow-project-page flow-prompt-box .ProseMirror").first();
+const composerBox = (page: Page) => page.locator("flow-project-page flow-prompt-box .ProseMirror, main .ProseMirror").first();
 
 async function typePrompt(page: Page, prompt: string): Promise<void> {
   const box = composerBox(page);
@@ -1935,6 +2004,13 @@ export async function runExtend(job: Job): Promise<string[]> {
 // mode on then breaks the NEXT job, which expects the plain composer - a free character build failed that way. So this
 // confirms the toggle actually landed rather than assuming the click worked.
 async function setAgentMode(page: Page, on: boolean): Promise<void> {
+  if (await isUnifiedComposer(page)) {
+    await clearBackdrops(page);
+    await closeAgentSettings(page);
+    await closeAgentPanel(page);
+    if (on) await clearDirectCommand(page);
+    return;
+  }
   const agent = agentToggle(page);
   // Playwright says why a click did not land ("<div ...> intercepts pointer events", "element is not visible"); keep
   // that, so a failure names what was in the way instead of guessing.
@@ -1959,24 +2035,30 @@ async function setAgentMode(page: Page, on: boolean): Promise<void> {
 async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAspect?: string, imageModel?: string): Promise<void> {
   // Scoped to the prompt box: Flow added a second "Settings" button to the top bar ("View settings", seen 2026-10-13),
   // and an unscoped lookup matched both and failed every agent batch.
-  // Renamed "Settings" -> "Agent settings" on 2026-11-21; either name works.
+  // Renamed "Settings" -> "Agent settings" on 2026-11-21, and "Agent settings, Standard" on 2026-12-17.
   await clearBackdrops(page);
-  await page.locator("flow-base-prompt-box").getByRole("button", { name: /^(Agent s|S)ettings$/ }).click();
+  const trigger = page
+    .locator("flow-base-prompt-box")
+    .getByRole("button", { name: /^(Agent s|S)ettings$/ })
+    .or(page.getByRole("button", { name: /^Agent settings/ }))
+    .first();
+  await trigger.click();
   try {
-    const panel = page.locator("flow-agent-panel");
-    await page.getByRole("heading", { name: "Agent settings" }).waitFor({ state: "visible", timeout: 8000 });
+    const panel = page.locator("flow-agent-panel").or(page.getByRole("dialog", { name: "Agent settings" })).first();
+    await panel.waitFor({ state: "visible", timeout: 8000 });
     await panel.getByRole("radio", { name: new RegExp(`^${confirm}`) }).click();
     if (imageAspect) {
-      // Aspect, outputs and model now live in the "Image defaults" sub-panel, and every change saves by itself.
+      // Aspect, outputs and model now live in the "Image defaults" sub-panel (or Settings dialog on 2026-12-17), and every change saves by itself.
       const defaults = panel.getByRole("button", { name: /^Image defaults/ });
       if (await defaults.isVisible().catch(() => false)) {
         await defaults.click();
         await page.getByRole("heading", { name: "Image defaults" }).waitFor({ state: "visible", timeout: 8000 });
       }
+      const sub = page.locator("flow-agent-panel").or(page.getByRole("dialog", { name: "Settings" })).first();
       // Model first: on 2.1 a new shape could hide the model choice, as it does in the composer.
-      await pickAgentImageModel(page, imageModel);
-      await pickAspect(page, imageAspect, panel);
-      await panel.getByRole("radio", { name: "x1", exact: true }).first().click();
+      await pickAgentImageModel(page, imageModel, sub);
+      await pickAspect(page, imageAspect, sub);
+      await sub.getByRole("radio", { name: "x1", exact: true }).first().click();
     }
     await pause(page, 300);
     // The old panel had a Save button; the new one saves as you go.
