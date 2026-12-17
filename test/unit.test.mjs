@@ -14,7 +14,8 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 const { inEnglish } = await import("../dist/chrome.js");
 const { CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, matchScenes, newestNanoBanana } = await import("../dist/flow.js");
 const { alignText } = await import("../dist/captions.js");
-const { LocalCore } = await import("../dist/core.js");
+const { LocalCore, shapes } = await import("../dist/core.js");
+const { z } = await import("zod");
 
 describe("inEnglish", () => {
   test("adds hl=en and keeps the rest of the address", () => {
@@ -139,4 +140,13 @@ describe("generate refuses impossible requests before queueing anything", () => 
     refuse([{ type: "image", prompt: "a", aspect_ratio: "4:5", model: "Nano Banana Pro" }], /come only from Nano Banana 3/));
   test("chain_previous on the first scene", () => refuse([{ type: "video", prompt: "a", chain_previous: true }], /chain_previous needs a preceding video scene/));
   test("an unknown technique", () => refuse([{ type: "image", prompt: "a", technique: "no-such-thing" }], /Unknown technique/));
+});
+
+describe("credit cap", () => {
+  // A cap given once for the whole call was dropped as an unknown key, so "quote only" test clips were charged.
+  test("a call-level max_credits survives validation", () => {
+    const args = z.object(shapes.generate).parse({ project: "p", max_credits: 0, scenes: [{ type: "video", prompt: "a" }] });
+    assert.equal(args.max_credits, 0);
+    assert.equal(args.scenes[0].max_credits, undefined);
+  });
 });

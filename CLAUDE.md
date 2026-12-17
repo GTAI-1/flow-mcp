@@ -835,3 +835,35 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   (installs from before), from there; an old caller's job with no `engine` therefore still works. Measured with an
   empty npm cache: 169 MB downloaded, first take 7.5 s with the model already present, then 1.3 s; a fresh
   `npm ci` is 72 MB. LICENSE (ISC) added; `npm test` + .github/workflows/test.yml added the same day.
+- AGENT-FIRST LAYOUT (Google's "new Flow Agent", early access for AI Ultra from 2026-12-15, wider rollout early 2027;
+  Settings > General has a switch "Use the new Flow Agent" to go back to classic - the user's to flip, never ours).
+  Mapped 2026-12-16 in a background tab on the test project; the code keeps the classic path and adds this one.
+  1. NO AGENT SWITCH. The prompt box ("Describe your goal, @ to add media, / for direct prompting") talks to the agent.
+     Typing "/" opens listbox "Commands": /image, /video, /animate (start & end frames). A picked command is a chip
+     outside the editor (div.direct-command-chip: "Image" + button "Remove command") and brings back "Settings trigger"
+     with the old popover minus the Image|Video and Frames|Ingredients radios. isAgentFirst() / useCommand() in flow.ts;
+     runGeneration uploads first (only the agent and /image, /video have the upload button), then picks the command.
+     /image popover: Aspect ratio menu, model menu, 1k|2k, Thinking level, x1-x4, "<N> credits". /video and /animate:
+     16:9|9:16, model, 4s|6s|8s for Veo 3.1 - Lite, x1-x4; Veo Lite 8 s quoted 5 credits (Ultra account).
+  2. CLEARING THE PROMPT: select-all + Delete leaves the text; select-all + Backspace clears it and keeps the chip.
+  3. UPLOADS: no "Add media menu"; "Add ingredients to the prompt box" -> "Upload media" (filechooser).
+  4. LEFT MENU = flow-agent-centric-nav-rail: All media link, Collections (Create collection, entries with More options),
+     Chats (New chat, past chats), Tools, Trash, Settings. Images/Videos/Characters/Scenes/Uploads moved to the grid's
+     group "Media filters" (buttons, aria-pressed); clickProjectNav tries those first. "New character" still shows under
+     the Characters filter.
+  5. AGENT SETTINGS: button "Agent settings, Standard" (mode in the name) -> popover, dialog "Agent settings"
+     (.agent-settings-popover): confirm radios "Always ..."/"Never ...", Image defaults, Video defaults, Mode Standard |
+     Deep thinking. Image defaults opens Flow's SETTINGS dialog on its Agent tab (Back, Model radiogroup, Aspect ratio
+     menu, x1-x4, 1k|2k, Thinking level); closed with its Close. After a run the agent shows a card ("Collapse card",
+     "Open in chat", its reply) above the prompt box.
+  6. TILES: a narrow tile (portrait shape, smallest grid size) shows only More options + Animate on hover, so Reuse prompt
+     is taken from the More options menu when the hover bar lacks it (the first 4:5 batch timed out on every match).
+     Image tiles' hover bar otherwise has a one-click Download (the 2K original). A collection page's top-bar More options
+     is in flow-media-grid-controls (Download collection, Rename, Move all contents to trash). Video tile Download
+     submenu unchanged: 270p GIF, 720p Original size, 1080p Upscaled, 4K Upscaled · 50 credits.
+  Verified with a test MCP pinned to the test tab: a free image (/image, 2K download, 45 s), an image with an uploaded
+  reference, a 3-image 4:5 agent batch (3 of 3 in order, one collection ZIP, 105 s), flow_assets, flow_characters,
+  flow_download; and, by MISTAKE, two Veo Lite clips (/video and /animate from an uploaded first frame, 5 credits each):
+  max_credits had been passed once for the call, which the schema dropped, so each scene ran on the default 25.
+  generate now takes a call-level max_credits for every scene that sets none (unit-tested). NOT yet run in this layout:
+  flow_character / flow_character_edit, flow_edit, flow_extend, flow_continue, flow_new_project, flow_trash.

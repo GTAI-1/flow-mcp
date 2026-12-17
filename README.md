@@ -240,7 +240,10 @@ key → Save key**. It's checked with Google before it's saved, and stored only 
 - One generation at a time, with a random 25–70 second pause between them. The page carries an
   invisible reCAPTCHA; this drives the real interface at human pace and does nothing to evade it.
 - Before each generation the server reads Flow's own credit quote and skips the scene if it exceeds
-  `max_credits` (default 25).
+  `max_credits` (default 25). A `max_credits` given once for the whole call applies to every scene that sets none.
+- Both Flow layouts work: the classic one (a Flow Agent switch in the prompt box) and Google's new Flow Agent layout
+  (early access for AI Ultra since December 2026: no switch, `/image`, `/video` and `/animate` commands instead). The
+  server looks at the page before each step and takes the matching route, so there is nothing to set.
 - Any Google account language works. The server finds Flow's buttons by their English names, so its
   Chrome window always shows Flow in English (it adds `?hl=en` to the address). Your account's own
   language setting is never changed, and prompts can be written in any language.

@@ -105,10 +105,42 @@ async function clearBackdrops(page: Page): Promise<void> {
 // The agent's switch was renamed "Agent" -> "Flow Agent" (seen 2026-11-21); either name, and nothing else, is it.
 const agentToggle = (page: Page) => page.getByRole("button", { name: /^(Flow )?Agent$/ });
 
+// AGENT-FIRST LAYOUT (Settings > General > "Use the new Flow Agent", early access for Ultra from 2026-12-15, mapped
+// 2026-12-16). There is no Flow Agent switch: the prompt box ("Describe your goal, @ to add media, / for direct
+// prompting") talks to the agent unless a direct command is picked by typing "/" (listbox "Commands": /image, /video,
+// /animate = start and end frames). A picked command shows as a chip outside the editor (div.direct-command-chip, text
+// "Image" + button "Remove command") and brings back the "Settings trigger" with the old popover, minus the
+// Image|Video and Frames|Ingredients radios (the command chooses those).
+async function isAgentFirst(page: Page): Promise<boolean> {
+  if (await agentToggle(page).isVisible().catch(() => false)) return false;
+  if (await page.getByRole("button", { name: "Remove command" }).isVisible().catch(() => false)) return true;
+  return page.getByRole("textbox", { name: /for direct prompting/ }).isVisible().catch(() => false);
+}
+
+type DirectCommand = "image" | "video" | "animate";
+
+// null = no command: the prompt goes to the agent.
+async function useCommand(page: Page, command: DirectCommand | null): Promise<void> {
+  const remove = page.getByRole("button", { name: "Remove command" });
+  if (await remove.isVisible().catch(() => false)) {
+    await remove.click({ timeout: 5000 });
+    await pause(page, 500);
+  }
+  if (!command) return;
+  await clearPrompt(page);
+  await page.keyboard.type("/");
+  const option = page.getByRole("listbox", { name: "Commands" }).getByRole("option", { name: new RegExp(`^/${command}\\b`) });
+  await option.waitFor({ state: "visible", timeout: 5000 });
+  await option.click();
+  if (!(await remove.waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false)))
+    throw new Error(`Flow's /${command} command did not take: the prompt box is still talking to the agent.`);
+  await pause(page, 600);
+}
+
 // The agent's own image model, set to the newest Nano Banana like single images. Best effort: a batch never fails over it.
 // Since 2026-11-21 it is a radio group "Model" inside the "Image defaults" sub-panel (radios "🍌 Nano Banana 2.1" ...).
-async function pickAgentImageModel(page: Page): Promise<void> {
-  const group = page.locator("flow-agent-panel").getByRole("radiogroup", { name: "Model" });
+async function pickAgentImageModel(page: Page, scope: Locator = page.locator("flow-agent-panel")): Promise<void> {
+  const group = scope.getByRole("radiogroup", { name: "Model" });
   const radios = group.getByRole("radio");
   if (!(await radios.first().isVisible().catch(() => false))) return;
   // The radios are bare <input>s named by their <label>: no aria-label, no text of their own, so reading attributes gave
@@ -136,6 +168,18 @@ async function closeAgentPanel(page: Page): Promise<void> {
 }
 
 async function closeAgentSettings(page: Page): Promise<void> {
+  // Agent-first layout: the defaults open in Flow's own Settings dialog (Close), the confirm and mode choices in a
+  // popover, dialog "Agent settings" (Escape or a click on its backdrop).
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  if (await settings.isVisible().catch(() => false)) {
+    await settings.getByRole("button", { name: "Close", exact: true }).click({ timeout: 5000 }).catch(() => {});
+    await pause(page, 600);
+  }
+  if (await page.getByRole("dialog", { name: "Agent settings", exact: true }).isVisible().catch(() => false)) {
+    await page.keyboard.press("Escape");
+    await pause(page, 400);
+    await clearBackdrops(page);
+  }
   const back = page.locator("flow-agent-panel").getByRole("button", { name: "Back", exact: true });
   for (let i = 0; i < 3 && (await back.isVisible().catch(() => false)); i++) {
     await clearBackdrops(page);
@@ -376,13 +420,17 @@ async function waitForNewMedia(page: Page, before: string[], count: number, time
 }
 
 async function openSettings(page: Page): Promise<void> {
-  const probe = page.getByRole("radio", { name: "Image", exact: true });
+  // Classic layout: the popover's "Image" radio (proven since 2026-09). Agent-first layout: no Image radio, so the
+  // x1-x4 radios inside the popover itself (scoped, so a hidden x1 elsewhere can never make an open popover look shut).
+  const classic = page.getByRole("radio", { name: "Image", exact: true });
+  const direct = page.locator(".cdk-overlay-pane").getByRole("radio", { name: /^x[1-4]$/ }).first();
+  const open = async () => (await classic.isVisible().catch(() => false)) || (await direct.isVisible().catch(() => false));
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (await probe.isVisible().catch(() => false)) return;
+    if (await open()) return;
     await settingsTrigger(page).click();
-    await probe.waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
+    for (let t = 0; t < 10 && !(await open()); t++) await pause(page, 300);
   }
-  if (!(await probe.isVisible().catch(() => false))) throw new Error("Could not open Flow's generation settings popover.");
+  if (!(await open())) throw new Error("Could not open Flow's generation settings popover.");
 }
 
 async function pickRadio(page: Page, name: string | RegExp): Promise<void> {
@@ -512,12 +560,15 @@ async function closeSettings(page: Page): Promise<void> {
   if (await popover.count()) await page.getByRole("button", { name: "Settings trigger" }).click({ timeout: 5000 }).catch(() => undefined);
 }
 
-async function applySettings(page: Page, job: Job): Promise<number> {
+async function applySettings(page: Page, job: Job, direct = false): Promise<number> {
   const s = job.params;
   const framesMode = Boolean(s.first_frame || s.last_frame);
   await openSettings(page);
-  await pickRadio(page, s.type === "image" ? "Image" : "Video");
-  if (s.type === "video") await pickRadio(page, framesMode ? "Frames" : "Ingredients");
+  // With a direct command (agent-first layout) the command already chose image/video and frames/ingredients.
+  if (!direct) {
+    await pickRadio(page, s.type === "image" ? "Image" : "Video");
+    if (s.type === "video") await pickRadio(page, framesMode ? "Frames" : "Ingredients");
+  }
   // Model before shape: on Nano Banana 2.1 a new shape (21:9 ...) hides the model menu, which would leave a job on 2.1
   // when the newest (Nano Banana 3 since 2026-12-08) keeps every shape and its menu.
   const model = s.type === "image" && LEGACY_IMAGE_MODEL.test(s.model ?? "") ? LATEST_IMAGE_MODEL : s.model;
@@ -584,11 +635,25 @@ async function uploadAsset(page: Page, job: Job, file: string, label: string): P
   const staged = join(mkdtempSync(join(tmpdir(), "flow-mcp-")), name);
   stageCopy(file, staged);
   await scrollToTop(page);
-  await page.getByRole("button", { name: "Add media menu" }).click();
-  const chooser = page.waitForEvent("filechooser", { timeout: 10_000 });
-  await page.getByRole("menuitem", { name: "Upload", exact: true }).click();
+  const menu = page.getByRole("button", { name: "Add media menu" });
+  const chooser = page.waitForEvent("filechooser", { timeout: 15_000 });
+  chooser.catch(() => {});
+  if (await menu.isVisible().catch(() => false)) {
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Upload", exact: true }).click();
+  } else {
+    // Agent-first layout: no Add media menu; the ingredients picker has "Upload media" (mapped 2026-12-16). Only the
+    // agent and /image, /video have that picker (/animate does not), so uploads happen before a command is picked.
+    await page.getByRole("button", { name: "Add ingredients to the prompt box" }).click({ timeout: 8000 });
+    await page.getByRole("button", { name: "Upload media", exact: true }).click({ timeout: 8000 });
+  }
   await (await chooser).setFiles(staged);
   await waitForUpload(page, name, 90_000);
+  // The picker can stay open over the composer after an upload.
+  if (await page.getByRole("button", { name: "Upload media", exact: true }).isVisible().catch(() => false)) {
+    await page.keyboard.press("Escape");
+    await pause(page, 600);
+  }
   return name;
 }
 
@@ -649,11 +714,18 @@ export async function attachAsset(page: Page, opener: Locator, assetName: string
 // inside the project page.
 const composerBox = (page: Page) => page.locator("flow-project-page flow-prompt-box .ProseMirror").first();
 
+// Select-all then Backspace. In the agent-first prompt box select-all + Delete leaves the text where it was
+// (2026-12-16, as in the character editor); Backspace clears it and keeps a direct command's chip.
+async function clearPrompt(page: Page): Promise<void> {
+  await composerBox(page).click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+}
+
 async function typePrompt(page: Page, prompt: string): Promise<void> {
   const box = composerBox(page);
+  await clearPrompt(page);
   await box.click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Delete");
   // Enter submits in Flow, so the prompt goes in as a single line.
   await page.keyboard.type(prompt.replace(/\s*\n+\s*/g, " ").trim(), { delay: 8 });
   await pause(page, 500);
@@ -948,9 +1020,14 @@ async function downloadOpenCollection(page: Page, timeoutMs: number): Promise<st
   await scrollToTop(page);
   await pause(page, 600);
   const before = downloadsNow();
-  // The top bar's own button lives in <flow-more-options-menu>; every tile in the collection also carries a hidden
-  // "More options", and .first() picked one of those once the collection held 20 (click timed out).
-  await page.locator("flow-more-options-menu").getByRole("button", { name: "More options", exact: true }).first().click({ timeout: 8000 });
+  // The top bar's own button: in <flow-media-grid-controls> since Flow's agent-centric layout (mapped 2026-12-16; it was
+  // <flow-more-options-menu> before). Every tile in the collection also carries a hidden "More options", and .first()
+  // picked one of those once the collection held 20 (click timed out), so the lookup stays scoped to the top bar.
+  await page
+    .locator("flow-media-grid-controls, flow-more-options-menu")
+    .getByRole("button", { name: "More options", exact: true })
+    .first()
+    .click({ timeout: 8000 });
   const item = page.getByRole("menuitem", { name: "Download collection" });
   if (!(await item.waitFor({ state: "visible", timeout: 6000 }).then(() => true, () => false))) {
     await page.keyboard.press("Escape").catch(() => {});
@@ -1190,6 +1267,16 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
 // nothing visible. Each item's text holds its icon name and its label whether or not the label shows, so it is found by
 // label in both states. (Why the menu used to vanish altogether: see leaveSideMenu.)
 async function clickProjectNav(page: Page, item: string): Promise<boolean> {
+  // Agent-first layout: the media kinds (All media, Images, Videos, Characters, Scenes, Uploads) are buttons in the
+  // grid's "Media filters" group, not in the left menu (mapped 2026-12-16). A pressed filter is left as it is.
+  const filter = page.getByRole("group", { name: "Media filters" }).getByRole("button", { name: item, exact: true });
+  if (await filter.isVisible().catch(() => false)) {
+    if ((await filter.getAttribute("aria-pressed").catch(() => null)) !== "true") {
+      await filter.click({ timeout: 5000 });
+      await pause(page, 800);
+    }
+    return true;
+  }
   const button = page
     .getByRole("navigation", { name: "Project navigation" })
     .locator("button, a")
@@ -1267,23 +1354,11 @@ export async function runGeneration(job: Job): Promise<string[]> {
 
   await ensureProjectGrid(page);
   await closeAgentPanel(page);
-  await setAgentMode(page, false);
+  const direct = await isAgentFirst(page);
+  if (!direct) await setAgentMode(page, false);
   const clear = page.getByRole("button", { name: "Clear prompt" });
   if (await clear.isVisible().catch(() => false)) await clear.click();
 
-  job.credits = await applySettings(page, job);
-  if (job.credits > s.max_credits) {
-    throw new Error(
-      `Flow quotes ${job.credits} credits for this scene, above max_credits=${s.max_credits}. Nothing was generated. Raise max_credits or pick a cheaper model/duration/variants.`,
-    );
-  }
-
-  if (s.first_frame) {
-    await attachAsset(page, page.getByRole("button", { name: "Start", exact: true }), await uploadAsset(page, job, s.first_frame, "start"));
-  }
-  if (s.last_frame) {
-    await attachAsset(page, page.getByRole("button", { name: "End", exact: true }), await uploadAsset(page, job, s.last_frame, "end"));
-  }
   // Flow's composer offers Frames OR Ingredients, never both: a clip with first/last frames cannot also carry
   // reference images. The frames already pin the look, so the references are dropped and the job says so.
   const framesMode = s.type === "video" && Boolean(s.first_frame || s.last_frame);
@@ -1293,8 +1368,31 @@ export async function runGeneration(job: Job): Promise<string[]> {
       .join(" · ");
     s.reference_images = [];
   }
+  // Agent-first layout: files are uploaded before the command is picked, since /animate has no upload button.
+  const uploaded = new Map<string, string>();
+  const upload = async (file: string, label: string) => uploaded.get(label) ?? uploadAsset(page, job, file, label);
+  if (direct) {
+    await useCommand(page, null);
+    const files: [string | undefined, string][] = [[s.first_frame, "start"], [s.last_frame, "end"], ...(s.reference_images ?? []).map((r, i): [string, string] => [r, `ref${i + 1}`])];
+    for (const [file, label] of files) if (file) uploaded.set(label, await uploadAsset(page, job, file, label));
+    await useCommand(page, s.type === "image" ? "image" : framesMode ? "animate" : "video");
+  }
+
+  job.credits = await applySettings(page, job, direct);
+  if (job.credits > s.max_credits) {
+    throw new Error(
+      `Flow quotes ${job.credits} credits for this scene, above max_credits=${s.max_credits}. Nothing was generated. Raise max_credits or pick a cheaper model/duration/variants.`,
+    );
+  }
+
+  if (s.first_frame) {
+    await attachAsset(page, page.getByRole("button", { name: "Start", exact: true }), await upload(s.first_frame, "start"));
+  }
+  if (s.last_frame) {
+    await attachAsset(page, page.getByRole("button", { name: "End", exact: true }), await upload(s.last_frame, "end"));
+  }
   for (const [i, ref] of (s.reference_images ?? []).entries()) {
-    const name = await uploadAsset(page, job, ref, `ref${i + 1}`);
+    const name = await upload(ref, `ref${i + 1}`);
     await attachAsset(page, page.getByRole("button", { name: "Add ingredients to the prompt box" }), name);
   }
   const wanted = (s.reference_images ?? []).length;
@@ -1929,6 +2027,13 @@ export async function runExtend(job: Job): Promise<string[]> {
 // mode on then breaks the NEXT job, which expects the plain composer - a free character build failed that way. So this
 // confirms the toggle actually landed rather than assuming the click worked.
 async function setAgentMode(page: Page, on: boolean): Promise<void> {
+  // Agent-first layout: no switch. "On" = no direct command (the prompt goes to the agent); "off" is whatever command
+  // the caller picks next, so there is nothing to do here.
+  await closeAgentPanel(page);
+  if (await isAgentFirst(page)) {
+    if (on) await useCommand(page, null);
+    return;
+  }
   const agent = agentToggle(page);
   // Playwright says why a click did not land ("<div ...> intercepts pointer events", "element is not visible"); keep
   // that, so a failure names what was in the way instead of guessing.
@@ -1955,22 +2060,38 @@ async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAs
   // and an unscoped lookup matched both and failed every agent batch.
   // Renamed "Settings" -> "Agent settings" on 2026-11-21; either name works.
   await clearBackdrops(page);
-  await page.locator("flow-base-prompt-box").getByRole("button", { name: /^(Agent s|S)ettings$/ }).click();
+  // Agent-first layout: "Agent settings, Standard" (the mode is in the name) opens a popover, dialog "Agent settings".
+  const name = /^(Agent settings|Settings)(,|$)/;
+  // Classic layout: the button sits in flow-base-prompt-box (the lookup proven before); agent-first: in the project's
+  // own flow-prompt-box (scoped to the project page, so a docked Tool's prompt box is never picked).
+  const classicButton = page.locator("flow-base-prompt-box").getByRole("button", { name }).first();
+  await ((await classicButton.isVisible().catch(() => false))
+    ? classicButton
+    : page.locator("flow-project-page flow-prompt-box").getByRole("button", { name }).first()
+  ).click();
   try {
-    const panel = page.locator("flow-agent-panel");
-    await page.getByRole("heading", { name: "Agent settings" }).waitFor({ state: "visible", timeout: 8000 });
-    await panel.getByRole("radio", { name: new RegExp(`^${confirm}`) }).click();
+    // Classic: the settings replace the composer inside flow-agent-panel. Agent-first: the popover holds the confirm
+    // radios ("Always Agent will ask...", "Never ...") and the Image defaults button, which opens Flow's Settings dialog.
+    const panel = page.locator("flow-agent-panel, [role=dialog]").filter({ has: page.getByRole("radio", { name: /^(Always|Never)/ }) }).first();
+    const choice = panel.getByRole("radio", { name: new RegExp(`^${confirm}`) });
+    await choice.waitFor({ state: "visible", timeout: 8000 });
+    if (!(await choice.isChecked().catch(() => false))) {
+      // Bare radio inputs can refuse a direct click (their label takes the pointer); the label text is what a person clicks.
+      await choice.click({ timeout: 4000 }).catch(() => panel.getByText(confirm, { exact: true }).first().click({ timeout: 4000 }));
+    }
     if (imageAspect) {
-      // Aspect, outputs and model now live in the "Image defaults" sub-panel, and every change saves by itself.
+      // Aspect, outputs and model live in the "Image defaults" sub-panel, and every change saves by itself.
       const defaults = panel.getByRole("button", { name: /^Image defaults/ });
       if (await defaults.isVisible().catch(() => false)) {
         await defaults.click();
         await page.getByRole("heading", { name: "Image defaults" }).waitFor({ state: "visible", timeout: 8000 });
       }
+      const sub = page.locator("flow-agent-panel, [role=dialog]").filter({ has: page.getByRole("heading", { name: "Image defaults" }) }).first();
       // Model first: on 2.1 a new shape could hide the model choice, as it does in the composer.
-      await pickAgentImageModel(page);
-      await pickAspect(page, imageAspect, panel);
-      await panel.getByRole("radio", { name: "x1", exact: true }).first().click();
+      await pickAgentImageModel(page, sub);
+      await pickAspect(page, imageAspect, sub);
+      const x1 = sub.getByRole("radio", { name: "x1", exact: true }).first();
+      if (!(await x1.isChecked().catch(() => false))) await x1.click({ timeout: 4000 }).catch(() => sub.getByText("x1", { exact: true }).first().click({ timeout: 4000 }));
     }
     await pause(page, 300);
     // The old panel had a Save button; the new one saves as you go.
@@ -1993,11 +2114,7 @@ async function closeAgentSession(page: Page): Promise<void> {
   await closeAgentPanel(page);
   const clear = page.getByRole("button", { name: "Clear prompt" });
   if (await clear.isVisible().catch(() => false)) await clear.click();
-  else {
-    await composerBox(page).click();
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.press("Delete");
-  }
+  else await clearPrompt(page);
   await pause(page, 400);
 }
 
@@ -2177,9 +2294,18 @@ async function agentRound(
     step(job, `matching image ${k + 1} of ${fresh.length} to its scene`);
     await scanGrid(page, (seen) => seen.some((x) => x.id === tile.id));
     const el = mediaTile(page, tile.id!);
-    await el.scrollIntoViewIfNeeded();
-    await el.hover();
-    await el.getByRole("button", { name: "Reuse prompt" }).click();
+    await hoverTile(page, el, 500);
+    // A narrow tile (a portrait shape on the smallest grid size) shows only More options and Animate on hover; Reuse
+    // prompt then sits in the More options menu (2026-12-16, a 4:5 batch: every match timed out after 30 s).
+    const reuse = el.getByRole("button", { name: "Reuse prompt" });
+    const more = el.getByRole("button", { name: "More options", exact: true });
+    // Wait for the hover bar itself, so a slow bar is never mistaken for a narrow tile.
+    await reuse.or(more).filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+    if (await reuse.isVisible().catch(() => false)) await reuse.click({ timeout: 8000 });
+    else {
+      await more.click({ timeout: 8000 });
+      await page.getByRole("menuitem", { name: /Reuse prompt/ }).click({ timeout: 8000 });
+    }
     await pause(page, 900);
     prompts.push(await composerBox(page).innerText());
   }
@@ -2361,7 +2487,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
   try {
     // References are uploaded once with readable names (the agent sees them), before Agent mode hides the upload menu.
     if (s.agent_refs?.length && !s.agent_ref_assets?.length) {
-      await setAgentMode(page, false);
+      if (!(await isAgentFirst(page))) await setAgentMode(page, false);
       const assets: string[] = [];
       for (const [k, r] of s.agent_refs.entries()) {
         step(job, `uploading reference ${k + 1} of ${s.agent_refs.length} (${r.name})`);
