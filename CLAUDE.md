@@ -866,7 +866,11 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   flow_download; and, by MISTAKE, two Veo Lite clips (/video and /animate from an uploaded first frame, 5 credits each):
   max_credits had been passed once for the call, which the schema dropped, so each scene ran on the default 25.
   generate now takes a call-level max_credits for every scene that sets none (unit-tested). NOT yet run in this layout:
-  flow_character_edit, flow_edit, flow_extend, flow_continue, flow_trash.
+  flow_character_edit, flow_edit, flow_continue, flow_trash. flow_extend WAS (2026-12-17, 6 credits, the user's OK): a 3 s
+  Omni 1.2 Flash 360p clip through /video (3 credits, 51 s), then Extend +3 s (3 credits, 54 s) -> one 6.0 s file, no
+  jump at the join. The edit view is unchanged in this layout (Add clip -> Extend, "What happens next?", slider "Extend
+  Length" 3-10, quote link); it now also has "Edit in chat" and the box "Make a direct edit with Omni 1.2 Flash".
+  Extend quotes 3 credits a second on 720p clips (Veo Lite and Omni 720p alike), 1 on 360p.
   7. HOME PAGE: tablist "Homepage sections" with tabs "Quick Flows" | "Projects"; "New project" is on Projects, and
      Flow reopens the tab last used, so createProject picks Projects first. Verified: flow_new_project "The Last Fire"
      in 3.6 s, name held after a reload.
