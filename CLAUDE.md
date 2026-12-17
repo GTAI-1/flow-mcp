@@ -572,7 +572,9 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
 - NEW PROJECT, TRIMS, END CARD (2026-10-30, for a UGC ad shot from scratch): `flow_new_project` (createProject in
   flow.ts) - Flow's home page has one button "New project" (getByRole button /new project/i, mapped live), which opens
   /project/<uuid>; the project's name is the textbox "Editable text" on the project page, filled + Enter. Not yet run
-  live (its first run was meant to be on camera). flow_assemble got `trims` (one {from,to}|null per clip, applied as
+  live (its first run was meant to be on camera). 2026-12-15: Flow's new home page (prompt box, then Quick Flows /
+  Projects / Academy buttons) shows "New project" only after the "Projects" button is clicked; createProject clicks it
+  when the button is not on the home page within 8 s. Checked live on Linux: project created and titled. flow_assemble got `trims` (one {from,to}|null per clip, applied as
   input -ss/-t, clamped to the clip) and `end_card` {text, seconds}: renderEndCard (captions.ts, the captions' headless
   Chrome) draws big centred words (12% of the frame's short side, 8.5% past 40 characters) over the last kept frame,
   blurred 28 px at 42% brightness, saved as <name>-endcard.mp4 with silent audio and joined like a clip. Tested on

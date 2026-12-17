@@ -474,7 +474,9 @@ async function pickAspect(page: Page, ratio: string, scope?: Locator): Promise<v
     throw new Error(`Flow has no ${ratio} aspect ratio here. It offered: ${offered.map((t) => t.replace(/\s+/g, " ").trim()).join(", ")}`);
   }
   await item.click();
-  await pause(page, 500);
+  // In a freshly opened agent "Image defaults" panel the button's label catches up ~0.75 s after the pick (measured
+  // 2026-12-15), so a single read at 500 ms saw the old ratio and failed batches whose ratio had in fact been switched.
+  for (let waited = 0; waited < 4000 && (await current()) !== ratio; waited += 250) await pause(page, 250);
   if ((await current()) !== ratio) throw new Error(`Flow did not switch the aspect ratio to ${ratio} (it shows ${await current()}).`);
 }
 
@@ -2636,6 +2638,9 @@ export async function createProject(title?: string): Promise<{ id: string; url: 
   const page = await getFlowPage();
   await page.goto(inEnglish("https://flow.google.com/"), { waitUntil: "domcontentloaded" });
   const button = page.getByRole("button", { name: /new project/i }).first();
+  // Flow's 2026-12-15 home page moved "New project" behind its "Projects" tab (next to Quick Flows / Academy).
+  const onHome = await button.waitFor({ state: "visible", timeout: 8_000 }).then(() => true, () => false);
+  if (!onHome) await page.getByRole("button", { name: /^Projects$/ }).first().click().catch(() => undefined);
   await button.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {
     throw new Error("Flow's home page shows no \"New project\" button. Check the Flow window is signed in.");
   });
