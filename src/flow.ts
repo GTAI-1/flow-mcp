@@ -644,7 +644,14 @@ async function uploadAsset(page: Page, job: Job, file: string, label: string): P
   } else {
     // Agent-first layout: no Add media menu; the ingredients picker has "Upload media" (mapped 2026-12-16). Only the
     // agent and /image, /video have that picker (/animate does not), so uploads happen before a command is picked.
-    await page.getByRole("button", { name: "Add ingredients to the prompt box" }).click({ timeout: 8000 });
+    const ingredients = page.getByRole("button", { name: "Add ingredients to the prompt box" });
+    if (!(await ingredients.isVisible().catch(() => false))) {
+      // A command chip left by the previous job hides the button: /animate has no ingredients picker. Seen 2026-12-17:
+      // an agent batch started right after an /animate clip waited 8 s for the button and failed; the rerun worked.
+      await useCommand(page, null).catch(() => {});
+      await dismissOverlays(page).catch(() => {});
+    }
+    await ingredients.click({ timeout: 15_000 });
     await page.getByRole("button", { name: "Upload media", exact: true }).click({ timeout: 8000 });
   }
   await (await chooser).setFiles(staged);
@@ -824,7 +831,11 @@ async function waitForDownloadedFile(page: Page, before: Set<string>, timeoutMs:
 
 // Flow reveals a tile's controls on a genuine pointer move, so the mouse is driven to the tile itself.
 async function hoverTile(page: Page, tile: Locator, settleMs = 900): Promise<void> {
-  await tile.scrollIntoViewIfNeeded();
+  // Centre the tile: scrolled only "into view" it can sit at the bottom edge under the prompt box and the agent's reply
+  // card, so the pointer lands on those and the tile's buttons never show (a 22-image batch stopped on image 11 that
+  // way, 2026-12-16).
+  await tile.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" })).catch(() => tile.scrollIntoViewIfNeeded());
+  await pause(page, 250);
   const box = await tile.boundingBox();
   if (box) {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -1772,12 +1783,20 @@ export async function createCharacter(c: CharacterParams, job?: Job): Promise<{ 
   await dismissOverlays(page);
   await scrollToTop(page);
 
-  await openProjectNav(page, "Characters");
+  const opened = await openProjectNav(page, "Characters").then(() => true, () => false);
+  if (!opened) {
+    // Agent-first layout, empty project: there is no Characters filter until the project holds media (mapped
+    // 2026-12-16), but the creation page has its own address.
+    const root = projectUrl.match(/^https:\/\/[^/]+\/project\/[0-9a-f-]{36}/)?.[0];
+    if (!root) throw new Error("Open a Flow project first: no project is showing, so Characters could not be opened.");
+    await page.goto(inEnglish(`${root}/character`), { waitUntil: "domcontentloaded" });
+  }
   await pause(page, 1500);
   // With no characters yet Flow jumps straight to the creation page.
   const create = page.getByRole("button", { name: "New character" });
   if (await create.isVisible().catch(() => false)) await create.click();
-  await page.waitForURL(/\/character$/, { timeout: 15_000 });
+  // The address may end in ?hl=en (see inEnglish).
+  await page.waitForURL(/\/character(\?|$)/, { timeout: 15_000 });
 
   if (image.startsWith(ASSET_PREFIX)) {
     const title = image.slice(ASSET_PREFIX.length).trim();
@@ -2230,10 +2249,21 @@ async function agentRound(
       return `Scene ${numberOf(i)}${tag}: ${scenes[i].replace(/\s*\n+\s*/g, " ").trim()}`;
     })
     .join(" ");
+  // A place reference is the opposite of a character one: its background IS what must carry over (2026-12-16, a film
+  // whose shelter, valley and fire ring had to stay the same across 45 stills).
+  const places = refs.filter((r) => r.kind === "place");
+  const likeness = refs.filter((r) => r.kind !== "place");
   const legend = refs.length
-    ? ` The ${refs.length} attached image(s) are references: ${refs.map((r, k) => `${assets[k] ?? `image ${k + 1}`} is ${r.name}`).join("; ")}. ` +
-      `Whenever a scene shows one of them, keep it exactly as it looks in its reference (face, hair, clothing, shape, colours), ` +
-      `but stage each scene as its own description says; the references are for likeness only, never copy their pose or background.`
+    ? ` The ${refs.length} attached image(s) are references: ${refs
+        .map((r, k) => `${assets[k] ?? `image ${k + 1}`} is ${r.name}${r.kind === "place" ? " (a place)" : r.kind === "object" ? " (an object)" : ""}`)
+        .join("; ")}. ` +
+      (likeness.length
+        ? `Whenever a scene shows ${likeness.map((r) => r.name).join(", ")}, keep it exactly as it looks in its reference (face, hair, clothing, shape, colours), ` +
+          `but stage each scene as its own description says; for these, never copy the reference's pose or background. `
+        : "") +
+      (places.length
+        ? `${places.map((r) => r.name).join(", ")} ${places.length > 1 ? "are places" : "is a place"}: in every scene set there, keep the same layout, landforms, rocks, props and light as the reference, seen from the angle and distance the scene describes.`
+        : "")
     : "";
   const lead = retry
     ? `${indexes.length} image(s) from the last batch failed to generate. Generate them again now, one image per scene`
@@ -2636,6 +2666,14 @@ export async function createProject(title?: string): Promise<{ id: string; url: 
   const page = await getFlowPage();
   await page.goto(inEnglish("https://flow.google.com/"), { waitUntil: "domcontentloaded" });
   const button = page.getByRole("button", { name: /new project/i }).first();
+  // Since 2026-12-15 the home page has tabs "Quick Flows" | "Projects", and "New project" sits on the Projects tab
+  // (mapped 2026-12-16). Flow reopens the tab last used, so pick Projects when Quick Flows is showing.
+  const projects = page.getByRole("tablist", { name: "Homepage sections" }).getByRole("tab", { name: "Projects", exact: true });
+  await button.or(projects).first().waitFor({ state: "visible", timeout: 30_000 }).catch(() => undefined);
+  if ((await projects.isVisible().catch(() => false)) && (await projects.getAttribute("aria-selected").catch(() => null)) !== "true") {
+    await projects.click({ timeout: 5000 });
+    await page.waitForTimeout(1000);
+  }
   await button.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {
     throw new Error("Flow's home page shows no \"New project\" button. Check the Flow window is signed in.");
   });

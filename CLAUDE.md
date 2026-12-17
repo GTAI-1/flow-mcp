@@ -866,4 +866,40 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   flow_download; and, by MISTAKE, two Veo Lite clips (/video and /animate from an uploaded first frame, 5 credits each):
   max_credits had been passed once for the call, which the schema dropped, so each scene ran on the default 25.
   generate now takes a call-level max_credits for every scene that sets none (unit-tested). NOT yet run in this layout:
-  flow_character / flow_character_edit, flow_edit, flow_extend, flow_continue, flow_new_project, flow_trash.
+  flow_character_edit, flow_edit, flow_extend, flow_continue, flow_trash.
+  7. HOME PAGE: tablist "Homepage sections" with tabs "Quick Flows" | "Projects"; "New project" is on Projects, and
+     Flow reopens the tab last used, so createProject picks Projects first. Verified: flow_new_project "The Last Fire"
+     in 3.6 s, name held after a reload.
+  8. EMPTY PROJECT: no "Media filters" group (and no Characters entry) until the project holds media; the left rail
+     shows only All media, Collections, Chats, Tools, Trash. The character page has its own address,
+     /project/<id>/character, so createCharacter goes there when Characters cannot be opened. Verified: flow_character
+     from an uploaded portrait in 7.6 s (name and personality set), then listed by flow_characters.
+  9. The ingredients picker has a "Select project" combobox: assets of OTHER projects can be attached (not used yet).
+- FILM CONSISTENCY (2026-12-16, The Last Fire, 45 stills): flow_agent_images `references` take `kind`: character | object (likeness
+  only, never the reference's pose or background) or place (the setting itself: layout, landforms, props and light carry
+  over, seen from each scene's angle). A free reference set first (the camp, the valley, each animal, each extra person, the
+  key prop) plus scene_references per shot kept 45 stills on-model; 6 needed a redo (a metal belt buckle, a tent camp
+  that does not exist, a hide-tent background, a woodpile that the story had burned, eyes too small, a wrong action).
+  Check every still against the story's continuity, not just the character.
+- hoverTile centres the tile (scrollIntoView block:center) before the pointer moves: scrolled only "into view" a tile sat
+  under the prompt box and the agent's reply card, its buttons never showed, and a 22-image batch stopped on image 11.
+- SPEED AND MATERIAL IN VEO 3.1 LITE (2026-12-17, Floor Zero -> Breakout): prompts with "slowly", "still", "calm" gave
+  clips that barely move (motion per second 0.4-3.1, mean frame difference at 90x160); action verbs, hard cuts every ~2 s and
+  a moving hand-held camera gave 2.2-11.6 with no second under 1.5. A felt puppet turned into a REAL hamster after 2 s when
+  named once; naming it in every shot ("the felt puppet ...", "never real fur, never a real animal", a felt character sheet
+  as the still's reference) kept it felt for all 8 s. "Curtain's rope pull cord" came back as a hanging rope with a loop
+  that reads as a noose; and "harsh on-camera flash" was drawn once as a glowing orb on the character.
+  A one-shot gag with an OBJECT and two characters failed in Veo 3.1 Lite: a cookie pushed off a table flew UP and came
+  back to the plate while the cat also held a piece, a second identical hamster appeared mid-clip, and "the ceiling light
+  clicks on" became a glaring lamp. Thrown or falling objects, catches and two look-alike puppets are where Lite breaks.
+- LEFTOVER /animate CHIP (2026-12-17, Floor Zero): an agent batch started right after an /animate clip (first + last
+  frame) failed at once waiting 8 s for "Add ingredients to the prompt box": the /animate command has no ingredients
+  picker and its chip was still in the composer. uploadAsset now drops any command chip (useCommand(page, null)) and
+  clears overlays when the button is missing, then waits 15 s. The same batch rerun by hand had worked.
+- WHISPERED TAKES (2026-12-17, Floor Zero, the user: "why are these voice samples like whispers?"): the style note "quiet, tense,
+  close to the mic" made all three Gemini voices whisper; a voicing check (share of 40 ms frames with a pitch, autocorrelation
+  > 0.5 at 75-400 Hz) read 0-5 %. "full clear voice, uneasy" gave 62-75 %, normal speech. Never put quiet/hushed/soft/close-mic
+  in a style note unless a whisper is wanted; the `style` description now says so.
+- Google TTS 429s come in two kinds: per-minute (several takes at once; Google names a PerMinute quota and a retryDelay)
+  and daily. speakWithGemini waits out the per-minute one (up to 3 times) and only the daily one falls back to Kokoro;
+  before, four parallel takes put two lines in the wrong voice with a note blaming the daily limit.

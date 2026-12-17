@@ -150,3 +150,15 @@ describe("credit cap", () => {
     assert.equal(args.scenes[0].max_credits, undefined);
   });
 });
+
+describe("Google speech limits", async () => {
+  const { perMinuteWait } = await import("../dist/gemini.js");
+  test("a per-minute 429 waits as long as Google asks", () => {
+    const e = { message: "Quota exceeded. Please retry in 21.5s.", details: [{ violations: [{ quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier" }] }, { retryDelay: "21s" }] };
+    assert.equal(perMinuteWait(e), 22);
+  });
+  test("a daily 429 does not wait", () => {
+    const e = { message: "Quota exceeded.", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }, { retryDelay: "3s" }] };
+    assert.equal(perMinuteWait(e), undefined);
+  });
+});

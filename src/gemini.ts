@@ -60,6 +60,16 @@ interface TtsPart {
   inlineData?: { mimeType?: string; data?: string };
 }
 
+// Seconds to wait when Google's 429 is the per-minute limit (it names a PerMinute quota, or says "retry in Ns" without
+// naming a daily one); undefined when it is the daily limit, which no wait within a call can fix.
+export function perMinuteWait(error?: { message?: string; details?: unknown[] }): number | undefined {
+  const text = JSON.stringify(error ?? {});
+  if (/PerDay|per day|daily/i.test(text)) return undefined;
+  const delay = Number(text.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/)?.[1] ?? text.match(/retry in (\d+(?:\.\d+)?)\s*s/i)?.[1] ?? NaN);
+  if (/PerMinute|per minute/i.test(text)) return Math.min(60, (Number.isFinite(delay) ? delay : 20) + 1);
+  return Number.isFinite(delay) ? Math.min(60, delay + 1) : undefined;
+}
+
 // Speaks a line with Gemini's TTS. Free tier, no Flow credits, no length cap, and the same voices Flow uses.
 export async function speakWithGemini(text: string, voice: string, target: string, style?: string): Promise<{ output: string; duration: number }> {
   const key = geminiKey();
@@ -76,15 +86,30 @@ export async function speakWithGemini(text: string, voice: string, target: strin
     );
   }
   const prompt = style ? `Say ${style}: ${text}` : text;
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-goog-api-key": key },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
-    }),
-  });
-  const body = (await res.json()) as { error?: { message?: string }; candidates?: { content?: { parts?: TtsPart[] } }[] };
+  type Reply = { error?: { message?: string; details?: unknown[] }; candidates?: { content?: { parts?: TtsPart[] } }[] };
+  let res: Response;
+  let body: Reply;
+  // A 429 is either the per-minute limit (several takes at once: wait as long as Google says, then ask again) or the
+  // daily one (stop; the caller falls back). Treating both as "daily" sent a take to the wrong voice on 2026-12-16
+  // when four takes were recorded at once and the next one went through with the right voice.
+  for (let attempt = 0; ; attempt++) {
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
+      }),
+    });
+    body = (await res.json()) as Reply;
+    const wait = res.status === 429 ? perMinuteWait(body.error) : undefined;
+    if (wait === undefined || attempt >= 3) break;
+    await new Promise((r) => setTimeout(r, wait * 1000));
+  }
+  if (res.status === 429) {
+    const daily = perMinuteWait(body.error) === undefined;
+    throw new Error(`Gemini TTS refused this take (429, ${daily ? "daily limit" : "per-minute limit"}): ${body.error?.message ?? "no detail"}`);
+  }
   if (!res.ok) throw new Error(`Gemini TTS refused this take (${res.status}): ${body.error?.message ?? "no detail"}`);
   const part = body.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
   if (!part?.inlineData?.data) throw new Error("Gemini returned no audio for this line.");

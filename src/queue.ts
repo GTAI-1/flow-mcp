@@ -26,7 +26,7 @@ export interface SceneParams {
   agent_numbers?: number[];
   // Reference images for an agent batch: attached once as ingredients in the agent composer (absolute paths, uploaded
   // once, or "asset:<title>"), with a short name each, plus which of them every scene uses (names, per scene).
-  agent_refs?: { image: string; name: string }[];
+  agent_refs?: { image: string; name: string; kind?: "character" | "place" | "object" }[];
   agent_scene_refs?: string[][];
   // Flow asset names of agent_refs after upload, so a retry round re-attaches without uploading again.
   agent_ref_assets?: string[];

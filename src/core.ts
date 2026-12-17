@@ -307,6 +307,10 @@ export const shapes = {
         z.object({
           image: z.string().min(1).describe("Absolute image path, or 'asset:<title>' for an image or character already in the Flow project."),
           name: z.string().min(1).max(40).describe("Short name the scenes use for it, e.g. 'Ines' or 'the station'."),
+          kind: z
+            .enum(["character", "place", "object"])
+            .optional()
+            .describe("'place' makes it the setting: its layout, landforms, props and light are kept, seen from each scene's own angle. 'character' (default) and 'object' keep only the likeness, never the reference's pose or background."),
         }),
       )
       .max(10)
@@ -335,7 +339,7 @@ export const shapes = {
       .optional()
       .describe("Voice name from flow_voices for the chosen engine. Defaults: am_michael for Kokoro (try af_heart, af_bella, bf_emma), Charon for Google (Aoede, Gacrux...)."),
     speed: z.number().min(0.5).max(2).optional().describe("Kokoro only: speaking speed, 1 = normal. 0.9 is a calmer narrator pace."),
-    style: z.string().max(200).optional().describe("Delivery note for the 'gemini' engine, e.g. 'slowly and warmly'. Keep it to a few words: long notes make the model ramble."),
+    style: z.string().max(200).optional().describe("Delivery note for the 'gemini' engine, e.g. 'slowly and warmly'. Keep it to a few words: long notes make the model ramble. Words like 'quiet', 'hushed', 'soft' or 'close to the mic' make it WHISPER (no voiced sound at all); for a tense read that is still spoken, say e.g. 'full clear voice, uneasy'."),
   },
   edit: {
     project: z.string().min(1).describe("Local folder for the edited clip."),
@@ -884,11 +888,16 @@ export async function narrateHere({ project, text, voice, engine, speed, style }
   } catch (err) {
     // The free AI Studio tier has a daily limit. Running out of it should not stop the film: Kokoro records the line
     // now, and the note says how to get the Google voice back once the limit resets.
-    if (!/\b429\b|quota|RESOURCE_EXHAUSTED|rate limit/i.test(String((err as Error).message))) throw err;
+    const why = String((err as Error).message);
+    if (!/\b429\b|quota|RESOURCE_EXHAUSTED|rate limit/i.test(why)) throw err;
+    // The per-minute limit is waited out inside speakWithGemini; reaching here with it means Google kept refusing.
+    const daily = !/per-minute limit/.test(why);
     const spoken = await speakWithKokoro(line, KOKORO_DEFAULT_VOICE, target);
     return {
       output_dir, credits: 0, engine: "kokoro", voice: KOKORO_DEFAULT_VOICE, fell_back_from: "gemini", ...spoken,
-      note: `Google AI Studio's daily limit is used up, so this take was recorded with Kokoro (${KOKORO_DEFAULT_VOICE}) instead. Record it again with ${v} once the limit resets.`,
+      note: daily
+        ? `Google AI Studio's daily limit is used up, so this take was recorded with Kokoro (${KOKORO_DEFAULT_VOICE}) instead. Record it again with ${v} once the limit resets.`
+        : `Google AI Studio kept refusing (per-minute limit) after waiting, so this take was recorded with Kokoro (${KOKORO_DEFAULT_VOICE}). Record it again with ${v} in a minute, one take at a time.`,
     };
   }
 }
