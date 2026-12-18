@@ -12,9 +12,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # GitHub's hosted Macs are often unavailable ("The job was not acquired by Runner", given up after 15 min).
+    # A Mac that never starts must not fail the whole run; the tests also run on a real Mac before every push.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
