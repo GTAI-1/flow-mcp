@@ -101,7 +101,7 @@ server.registerTool(
   {
     title: "Queue Flow generations",
     description:
-      "Queue one clip or image per scene in the open Flow project. Runs one at a time with human-like pauses and spends the user's Google AI credits (per video, at 720p: Omni 1.2 Flash 3 a second up to 10 s and 6 a second after, so 30 for 10 s and 60 for 15 s; at 360p a third of that; Veo 3.1 Lite 5-10 for 8 s depending on the plan; images 0). Each scene is checked against max_credits using Flow's own quote before anything is spent. Returns job ids immediately; use flow_wait for results.",
+      "Queue one clip or image per scene in the open Flow project. Runs one at a time with human-like pauses and spends the user's Google AI credits (per video, at 720p: Omni 1.2 Flash 3 a second up to 10 s and 6 a second after, so 30 for 10 s and 60 for 15 s; at 360p a third of that; Veo 3.1 Lite 5-10 for 8 s depending on the plan; images 0). Images use Nano Banana 3 by default: native 2K (or image_resolution 1K), 14 aspect ratios, up to 14 reference images, a thinking level, crisp text, exact hex colours and named fonts in the prompt. Each scene is checked against max_credits using Flow's own quote before anything is spent. Returns job ids immediately; use flow_wait for results.",
     inputSchema: shapes.generate,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
@@ -158,7 +158,7 @@ server.registerTool(
   {
     title: "Download existing project media",
     description:
-      "Download media that already exists in the Flow project, without regenerating it (no credits, including 1080p/2K upscales). Matches by the start of the title. `collection` fetches a whole Flow collection as ONE ZIP (originals, each under its own title): agent image batches put their images in a collection named <folder>-<job id> and download it that way.",
+      "Download media that already exists in the Flow project, without regenerating it (no credits; quality original / upscaled / 4k / 8k - the 4K and 8K image upscales need Google AI Ultra). Matches by the start of the title. `collection` fetches a whole Flow collection as ONE ZIP (originals, each under its own title): agent image batches put their images in a collection named <folder>-<job id> and download it that way.",
     inputSchema: shapes.download,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
@@ -187,6 +187,18 @@ server.registerTool(
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   (args) => reply(core.edit(args)),
+);
+
+server.registerTool(
+  "flow_image_edit",
+  {
+    title: "Edit an existing image (Nano Banana 3)",
+    description:
+      "Edit an image already in the Flow project with Flow's image editor and Nano Banana 3, by describing the change: recolour an object (exact hex codes work), swap or restyle text (name a font), remove or add an object, change the background, restyle the whole picture, or match it to reference images (up to 14). Free (0 credits). Flow keeps the result as a new version of the same tile (the old one stays in its History) and the file is downloaded as edit-NN. Queued like a generation; use flow_wait for the file.",
+    inputSchema: shapes.image_edit,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  (args) => reply(core.image_edit(args)),
 );
 
 server.registerTool(

@@ -8,7 +8,7 @@ import { KOKORO_DEFAULT_VOICE, KOKORO_MB, KOKORO_VOICES, kokoroReady, speakWithK
 import { extractFirstFrame, extractFrameAt, extractLastFrame } from "./chain.js";
 import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { presenter } from "./presenter.js";
-import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration } from "./flow.js";
+import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration, runImageEdit } from "./flow.js";
 import { JobQueue, type Job } from "./queue.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
@@ -17,6 +17,20 @@ export const OUTPUT_ROOT = process.env.FLOW_MCP_OUTPUT ?? join(homedir(), "flow-
 const words = (s: string) => s.split(/[^a-z0-9]+/i).filter((w) => w.length > 3).map((w) => w.toLowerCase());
 
 export const projectDir = (project: string) => resolve(OUTPUT_ROOT, project.replace(/[^\w.-]+/g, "_"));
+
+// Flow's Download submenu, 2026-12-11: video "720p Original size" / "1080p Upscaled"; images from Nano Banana 3
+// "2K Original size (2K)" (or 1K when drawn at 1K), then "4K Upscaled" and "8K Upscaled", both AI Ultra only.
+const DOWNLOAD_QUALITY = z.enum(["original", "upscaled", "4k", "8k"]);
+const DOWNLOAD_QUALITY_HELP =
+  "original: the file as made (video 720p; Nano Banana 3 images 2K). upscaled: the best free upscale this plan offers (1080p video; images 4K on AI Ultra, otherwise the original). 4k / 8k: exactly that image upscale, which needs Google AI Ultra - the job fails in words below it. Default original.";
+const IMAGE_RESOLUTION = z
+  .enum(["1K", "2K"])
+  .optional()
+  .describe("Image only, Nano Banana 3: the size it draws at natively. Flow's default for it is 2K (better for fine text and texture); 1K is quicker and smaller. Other image models have no such setting (the scene fails and says so).");
+const THINKING = z
+  .enum(["low", "medium", "high"])
+  .optional()
+  .describe("Image only, Nano Banana 2.1 / 3: the model's thinking level. Flow defaults to medium on Nano Banana 3; high for dense layouts, exact text or many references; low for quick drafts.");
 
 const sceneSchema = z.object({
   prompt: z.string().min(1).describe("Full English prompt for one clip: action, shot and camera move, location, style, light, sound."),
@@ -28,6 +42,8 @@ const sceneSchema = z.object({
   aspect_ratio: z.enum(IMAGE_ASPECTS).optional().describe("Images: 21:9, 16:9, 4:3, 3:2, 5:4, 4:1, 8:1, 9:16, 3:4, 2:3, 4:5, 1:4, 1:8 or 1:1 (all but 16:9, 9:16, 4:3, 3:4 and 1:1 need Nano Banana 3, the default, or 2.1). Video: 16:9 or 9:16 only."),
   duration: z.number().int().min(3).max(15).optional().describe("Video length in seconds. Omni 1.2 Flash: any whole second from 3 to 15. Veo 3.1 - Lite: 4, 6 or 8 (8 when left out)."),
   resolution: z.enum(["360p", "720p"]).optional().describe("Video resolution. Omni models only."),
+  image_resolution: IMAGE_RESOLUTION,
+  thinking: THINKING,
   max_credits: z
     .number()
     .int()
@@ -50,12 +66,12 @@ const sceneSchema = z.object({
     .describe("Last frame: absolute image path, 'asset:<title>', or the absolute path of a finished clip (.mp4) to end exactly where that clip begins. With first_frame set to the clip before, this redoes a middle clip and keeps both cuts invisible."),
   reference_images: z
     .array(z.string())
-    .max(3)
+    .max(14)
     .optional()
     .describe(
-      "Reference media: absolute image paths, or 'asset:<title>' for media or characters already in the Flow project. Flow's COMPOSER takes references OR first/last frames on a video scene, never both, so with frames set these are skipped and the job says so. Flow itself can do both via agent mode (save the last frame, Animate it, then add the character).",
+      "Reference media: absolute image paths, or 'asset:<title>' for media or characters already in the Flow project. Nano Banana 3 takes up to 14 on an image (characters, products, style boards); a video takes up to 3. Flow's COMPOSER takes references OR first/last frames on a video scene, never both, so with frames set these are skipped and the job says so. Flow itself can do both via agent mode (save the last frame, Animate it, then add the character).",
     ),
-  download_quality: z.enum(["original", "upscaled"]).optional().describe("'upscaled' fetches 1080p video / 2K image (free, slower). Default original."),
+  download_quality: DOWNLOAD_QUALITY.optional().describe(DOWNLOAD_QUALITY_HELP),
   retries: z.number().int().min(0).max(3).default(1).describe("Automatic retries when Flow itself reports the generation failed."),
   technique: z.string().optional().describe("Id from flow_techniques (e.g. 'orbit-360'); its exact phrase is appended to the prompt. One per scene."),
   on_screen_text: z
@@ -143,7 +159,7 @@ export const shapes = {
   download: {
     project: z.string().min(1).describe("Local folder name under the output root."),
     assets: z.array(z.string().min(1)).max(30).default([]).describe("Titles (or title prefixes) from flow_assets, in the order they should be numbered."),
-    quality: z.enum(["original", "upscaled"]).default("original"),
+    quality: DOWNLOAD_QUALITY.default("original").describe(DOWNLOAD_QUALITY_HELP),
     collection: z
       .string()
       .min(1)
@@ -300,8 +316,10 @@ export const shapes = {
   agent: {
     project: z.string().min(1).describe("Folder name for the downloaded images."),
     scenes: z.array(z.string().min(1)).min(1).max(50).describe("One image description per scene, in order."),
+    image_resolution: IMAGE_RESOLUTION,
+    thinking: THINKING,
     aspect_ratio: z.enum(IMAGE_ASPECTS).default("16:9").describe("Any of Flow's 14 image shapes: 21:9, 16:9, 4:3, 3:2, 5:4, 4:1, 8:1, 9:16, 3:4, 2:3, 4:5, 1:4, 1:8, 1:1."),
-    download_quality: z.enum(["original", "upscaled"]).optional(),
+    download_quality: DOWNLOAD_QUALITY.optional().describe(DOWNLOAD_QUALITY_HELP),
     references: z
       .array(
         z.object({
@@ -348,7 +366,24 @@ export const shapes = {
     acknowledge_cost: z
       .literal(true)
       .describe("Must be true. Flow shows no quote for edits, so max_credits cannot protect you: a 4 s clip cost 20 credits when measured. The real cost is reported on the finished job."),
-    download_quality: z.enum(["original", "upscaled"]).optional(),
+    download_quality: DOWNLOAD_QUALITY.optional().describe(DOWNLOAD_QUALITY_HELP),
+  },
+  image_edit: {
+    project: z.string().min(1).describe("Local folder for the edited image."),
+    asset: z.string().min(1).describe("Title (or title prefix) of an image already in the Flow project; see flow_assets."),
+    prompt: z
+      .string()
+      .min(1)
+      .describe("What to change, in words: 'make the apple green', 'recolor the jacket to #1E5AA8', 'swap the headline to SUMMER SALE in a bold condensed sans', 'remove the cup', 'put it on a plain white background', 'turn it into a line drawing'. Say what must stay the same."),
+    reference_images: z
+      .array(z.string())
+      .max(14)
+      .optional()
+      .describe("Extra reference images for the edit (absolute paths or 'asset:<title>'), e.g. the product shot whose colours to match. Up to 14 with Nano Banana 3."),
+    model: z.string().optional().describe("Image model for the edit. Default: the newest Nano Banana (3)."),
+    image_resolution: IMAGE_RESOLUTION,
+    thinking: THINKING,
+    download_quality: DOWNLOAD_QUALITY.optional().describe(DOWNLOAD_QUALITY_HELP),
   },
   extend: {
     project: z.string().min(1).describe("Local folder for the extended clip."),
@@ -359,7 +394,7 @@ export const shapes = {
       .describe("What happens next, as one continuous moment: who does what, any spoken line in quotes at the moment it is said. 'Continue the scene seamlessly for N seconds' and 'keep the same characters, style and lighting' are added unless the prompt already says so."),
     seconds: z.number().int().min(3).max(10).default(8).describe("How many seconds to add, 3 to 10 per extension."),
     max_credits: z.number().int().min(0).default(25).describe("Safety cap: nothing is generated if Flow quotes more than this. 1 credit a second on a 360p clip, 3 on a 720p one: 10 s at 720p is 30, above the default."),
-    download_quality: z.enum(["original", "upscaled"]).optional(),
+    download_quality: DOWNLOAD_QUALITY.optional().describe(DOWNLOAD_QUALITY_HELP),
   },
   continue_shot: {
     project: z.string().min(1).describe("Local folder for the new clip."),
@@ -380,7 +415,7 @@ export const shapes = {
     acknowledge_cost: z
       .literal(true)
       .describe("Must be true. Agent mode shows no credit quote before it runs, so max_credits cannot protect you; the real cost is reported on the finished job."),
-    download_quality: z.enum(["original", "upscaled"]).optional(),
+    download_quality: DOWNLOAD_QUALITY.optional().describe(DOWNLOAD_QUALITY_HELP),
     force: z
       .boolean()
       .optional()
@@ -472,6 +507,7 @@ export interface Core {
   characters(): Promise<unknown>;
   character_edit(a: Args<"character_edit">): Promise<unknown>;
   edit(a: Args<"edit">): Promise<unknown>;
+  image_edit(a: Args<"image_edit">): Promise<unknown>;
   extend(a: Args<"extend">): Promise<unknown>;
   trash(a: Args<"trash">): Promise<unknown>;
   discard(a: Args<"discard">): Promise<unknown>;
@@ -532,6 +568,7 @@ export class LocalCore implements Core {
     if (job.params.continue_from) return runContinue(job);
     if (job.params.agent_scenes) return runAgentBatch(job);
     if (job.params.edit_asset) return runEdit(job);
+    if (job.params.edit_image) return runImageEdit(job);
     if (job.params.extend_asset) return runExtend(job);
     return runGeneration(job);
   });
@@ -556,6 +593,11 @@ export class LocalCore implements Core {
     if (onlyNew >= 0) {
       throw new Error(`Scene ${onlyNew + 1}: ${scenes[onlyNew].aspect_ratio} images come only from Nano Banana 3 (the default: leave model out) or 2.1. ${scenes[onlyNew].model} makes 16:9, 9:16, 4:3, 3:4 and 1:1.`);
     }
+    // Nano Banana 3 takes up to 14 reference images on a still; a video still takes 3.
+    const manyRefs = scenes.findIndex((s) => s.type !== "image" && (s.reference_images?.length ?? 0) > 3);
+    if (manyRefs >= 0) throw new Error(`Scene ${manyRefs + 1}: a video takes at most 3 reference images (up to 14 is for Nano Banana 3 images).`);
+    const imageOnly = scenes.findIndex((s) => s.type !== "image" && (s.image_resolution || s.thinking));
+    if (imageOnly >= 0) throw new Error(`Scene ${imageOnly + 1}: image_resolution and thinking are image settings (Nano Banana); a video has neither.`);
     const unknown = scenes.find((s) => s.technique && !techniqueById(s.technique));
     if (unknown) throw new Error(`Unknown technique "${unknown.technique}". Call flow_techniques for valid ids.`);
 
@@ -722,7 +764,7 @@ export class LocalCore implements Core {
     return `${prefix}-${String(Math.max(0, ...onDisk, ...queued) + 1).padStart(2, "0")}`;
   }
 
-  async agent({ project, scenes, aspect_ratio, download_quality, references, scene_references }: Args<"agent">) {
+  async agent({ project, scenes, aspect_ratio, image_resolution, thinking, download_quality, references, scene_references }: Args<"agent">) {
     const output_dir = projectDir(project);
     if (scene_references && scene_references.length !== scenes.length) {
       throw new Error(`scene_references has ${scene_references.length} entries for ${scenes.length} scenes; give one list per scene (empty for none).`);
@@ -740,6 +782,8 @@ export class LocalCore implements Core {
       type: "image",
       max_credits: 0,
       aspect_ratio,
+      image_resolution,
+      thinking,
       download_quality,
       agent_scenes: scenes,
       output_dir,
@@ -751,6 +795,29 @@ export class LocalCore implements Core {
   async edit({ project, asset, prompt, download_quality }: Args<"edit">) {
     const output_dir = projectDir(project);
     const job = this.queue.add({ prompt, type: "video", max_credits: 0, edit_asset: asset, download_quality, output_dir, file_stem: this.nextStem(output_dir, "edit") });
+    return { output_dir, jobs: [jobView(job)] };
+  }
+
+  // Flow's image editor (Nano Banana 3): a free prompt edit of an existing image, saved as a new version of the same
+  // tile in Flow and downloaded here as edit-NN.
+  async image_edit({ project, asset, prompt, reference_images, model, image_resolution, thinking, download_quality }: Args<"image_edit">) {
+    for (const r of reference_images ?? []) {
+      if (!r.startsWith("asset:") && !existsSync(r)) throw new Error(`Reference image not found: ${r}`);
+    }
+    const output_dir = projectDir(project);
+    const job = this.queue.add({
+      prompt,
+      type: "image",
+      max_credits: 0,
+      edit_image: asset,
+      reference_images,
+      model,
+      image_resolution,
+      thinking,
+      download_quality,
+      output_dir,
+      file_stem: this.nextStem(output_dir, "edit"),
+    });
     return { output_dir, jobs: [jobView(job)] };
   }
 
