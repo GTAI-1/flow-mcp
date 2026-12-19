@@ -151,6 +151,22 @@ describe("credit cap", () => {
   });
 });
 
+describe("moveSync", async () => {
+  const { moveSync } = await import("../dist/platform.js");
+  const { existsSync, readFileSync } = await import("node:fs");
+  test("moves a file and removes the source", () => {
+    const from = join(scratch, "move-from.bin");
+    const to = join(scratch, "move-to.bin");
+    writeFileSync(from, "take");
+    moveSync(from, to);
+    assert.equal(readFileSync(to, "utf8"), "take");
+    assert.equal(existsSync(from), false);
+  });
+  test("other errors still throw (a missing source is not copied around)", () => {
+    assert.throws(() => moveSync(join(scratch, "no-such-file"), join(scratch, "x")), /ENOENT/);
+  });
+});
+
 describe("Google speech limits", async () => {
   const { perMinuteWait } = await import("../dist/gemini.js");
   test("a per-minute 429 waits as long as Google asks", () => {
