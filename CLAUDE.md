@@ -907,3 +907,17 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
 - Google TTS 429s come in two kinds: per-minute (several takes at once; Google names a PerMinute quota and a retryDelay)
   and daily. speakWithGemini waits out the per-minute one (up to 3 times) and only the daily one falls back to Kokoro;
   before, four parallel takes put two lines in the wrong voice with a note blaming the daily limit.
+- USER LINKS AND ACCOUNT SWITCHING (2026-12-17, a project open under https://flow.google.com/u/<n>/project/<id>):
+  one Chrome profile holds several Google accounts and /u/<n>/ after the host picks one (?authuser=<n> the same; none
+  = account 0). ensureProjectGrid's root match allowed /project/ only right after the host, and createProject went to the
+  bare home page and returned a URL without /u/<n>, so a project under /u/<n>/ fell back to account 0. chrome.ts now has
+  parseFlowLink (flow.google.com with or without /u/<n>, ?authuser, old labs.google/fx[/<lang>][/u/<n>]/tools/flow links,
+  bare ids), flowUrl(path, n), projectRoot(url) (keeps host, /u/<n> and any prefix), and getFlowPage prefers a tab
+  showing a project and records its account in ~/.flow-mcp/account (used for new tabs and the launch address).
+  `flow_switch_user` (switchAccount in flow.ts): `account` = /u/<n> number, email or name, `link` = any Flow link; with
+  neither it lists accounts without moving the tab. Accounts come from POST
+  accounts.google.com/ListAccounts?gpsia=1&source=ogb&json=standard via context.request (a GET is a 400; no tab opens):
+  row [2] name, [3] email, [7] the /u/<n> index (null = signed out), [9] 1 = live session. Signed-out and unknown
+  accounts are refused before the tab moves. flow_status now reports `account` (and `account_email` when detailed).
+  Tested live: list, refusals (an index with no account, a signed-out account, an unknown email), switch to account 0,
+  back to a /u/<n>/ project by link. parseFlowLink, flowUrl, projectRoot and pickAccount have unit tests.

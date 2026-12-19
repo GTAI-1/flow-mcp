@@ -261,6 +261,18 @@ server.registerTool(
 );
 
 server.registerTool(
+  "flow_switch_user",
+  {
+    title: "Switch Google account / open a Flow link",
+    description:
+      "Switch the Flow window to another Google account signed in to the Flow Chrome profile, or open a Flow link (including user links like https://flow.google.com/u/1/project/<id>) in the right account. `account` takes the /u/<n> number, an email or a name; `link` alone opens that link in its own account. With neither it changes nothing and lists the accounts (number, email, signed in or not) and which one Flow is in. Free. Projects and characters belong to one account, so after switching, open or create a project in it. Refused while a generation is running.",
+    inputSchema: shapes.switch_user,
+    annotations: { openWorldHint: true },
+  },
+  (args) => reply(patient("flow_switch_user", core.switch_user(args))),
+);
+
+server.registerTool(
   "flow_characters",
   {
     title: "List characters",
