@@ -838,8 +838,23 @@ async function hoverTile(page: Page, tile: Locator, settleMs = 900): Promise<voi
   await pause(page, 250);
   const box = await tile.boundingBox();
   if (box) {
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    // Flow shows the toolbar when the pointer ENTERS the tile; a pointer already parked at its centre, or starting
+    // inside it, produced none ("the tile's toolbar did not open" on renames right after a generation, and 5 of 15
+    // downloads lost on one run, 2026-12-11). Park just outside its left edge, then glide to the centre in steps.
+    await page.mouse.move(Math.max(0, box.x - 40), box.y + box.height / 2);
+    await pause(page, 150);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 });
     await pause(page, settleMs);
+    if (!(await tile.getByRole("button", { name: "More options" }).isVisible().catch(() => false))) {
+      // Second try from above, after a tiny scroll nudge that forces the grid to lay the tile out again.
+      await page.mouse.wheel(0, -1).catch(() => {});
+      await pause(page, 300);
+      const again = (await tile.boundingBox()) ?? box;
+      await page.mouse.move(again.x + again.width / 2, Math.max(0, again.y - 40));
+      await pause(page, 150);
+      await page.mouse.move(again.x + again.width / 2, again.y + again.height / 2, { steps: 8 });
+      await pause(page, settleMs);
+    }
   } else {
     await tile.hover();
     await pause(page, settleMs);
@@ -1202,21 +1217,26 @@ async function renameTile(page: Page, tile: Locator, title: string): Promise<boo
   try {
     await hoverTile(page, tile);
     const more = tile.getByRole("button", { name: "More options" });
-    if (!(await more.isVisible({ timeout: 3000 }).catch(() => false))) return false;
-    await more.click();
+    // isVisible({ timeout }) answers at once; wait for the toolbar button itself, as downloadTile does.
+    if (!(await more.waitFor({ state: "visible", timeout: 4000 }).then(() => true, () => false))) throw new Error("the tile's toolbar did not open");
+    await more.click({ timeout: 8000 });
     const rename = page.getByRole("menuitem", { name: "Rename", exact: true });
-    if (!(await rename.isVisible({ timeout: 4000 }).catch(() => false))) {
+    if (!(await rename.waitFor({ state: "visible", timeout: 4000 }).then(() => true, () => false))) {
       await page.keyboard.press("Escape");
-      return false;
+      throw new Error("the tile menu has no Rename item");
     }
-    await rename.click();
-    await pause(page, 1200);
+    await rename.click({ timeout: 8000 });
+    // The title becomes a textbox "Editable text" (2026-12-11): wait for it rather than a fixed pause.
+    await page.getByRole("textbox", { name: "Editable text" }).last().waitFor({ state: "visible", timeout: 4000 }).catch(() => {});
+    await pause(page, 400);
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type(title, { delay: 8 });
     await page.keyboard.press("Enter");
     await pause(page, 1500);
     return true;
-  } catch {
+  } catch (err) {
+    // Best effort, but never silent: a lost rename costs a later lookup, so say why on stderr.
+    console.error(`[flow-mcp] rename to "${title}" failed: ${err instanceof Error ? err.message.split("\n")[0] : err}`);
     await page.keyboard.press("Escape").catch(() => {});
     return false;
   }
@@ -1431,7 +1451,18 @@ export async function runGeneration(job: Job): Promise<string[]> {
     // neither can be found by name afterwards. Renaming each finished tile to the scene's own file stem makes every
     // later lookup - download, continue, assemble - unambiguous. Best effort: a failed rename must not lose the clip.
     const newTitle = `${basename(s.output_dir)}-${label}`;
-    const renamed = await renameTile(page, mediaTile(page, id), newTitle).catch(() => false);
+    // A tile that has only just finished is still being re-mounted by the virtual grid, and its toolbar then never
+    // opens (a 2K Nano Banana 3 still lost its rename that way, 2026-12-11, while the same rename worked by hand a
+    // minute later). Settle like downloadMedia does, and give the rename a second go.
+    if (i === 0) {
+      await scrollToTop(page);
+      await pause(page, 2500);
+    }
+    let renamed = await renameTile(page, mediaTile(page, id), newTitle).catch(() => false);
+    if (!renamed) {
+      await pause(page, 2000);
+      renamed = await renameTile(page, mediaTile(page, id), newTitle).catch(() => false);
+    }
     if (renamed) job.note = [job.note, `renamed in Flow to ${newTitle}`].filter(Boolean).join(" · ");
     await pause(page, 800);
     const stem = join(s.output_dir, label);
