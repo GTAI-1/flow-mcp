@@ -907,3 +907,13 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
 - Google TTS 429s come in two kinds: per-minute (several takes at once; Google names a PerMinute quota and a retryDelay)
   and daily. speakWithGemini waits out the per-minute one (up to 3 times) and only the daily one falls back to Kokoro;
   before, four parallel takes put two lines in the wrong voice with a note blaming the daily limit.
+- TILE TOOLBAR NEEDS A POINTER THAT ENTERS THE TILE (2026-12-11, a 15-still run: most renames lost and 5 of 15
+  downloads failed with "Flow's tile menu did not open"). hoverTile moved the mouse straight to the tile's centre; when
+  the pointer was already there (or started inside the tile) Flow showed no hover bar, and the right-click fallback
+  raised Chrome's own menu. hoverTile now parks the pointer 40 px outside the tile's left edge, glides to the centre in
+  steps, and, if `More options` is still not showing, nudges the wheel and comes in again from above (about a second
+  more where a tile has no `More options`, e.g. a character portrait). RENAMES were lost the same way right after a
+  tile finished: renameTile checked `More options` with isVisible({timeout}) - which answers at once. It now waits for
+  the button (like downloadTile), waits for the "Editable text" box, and logs the reason on stderr instead of failing
+  silently; runGeneration settles (scroll to top + 2.5 s) before the first rename and tries once more after 2 s.
+  Checked live: a re-download in 8 s, then the five missing stills, and renames coming back "renamed in Flow to ...".
