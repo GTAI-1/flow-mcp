@@ -2,7 +2,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
-import { HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
+import { HOME_DIR, accountOf, flowUrl, getFlowPage, inEnglish, listAccounts, parseFlowLink, projectRoot, rememberAccount, type GoogleAccount } from "./chrome.js";
 import type { Job } from "./queue.js";
 import { extractZip } from "./platform.js";
 
@@ -10,6 +10,9 @@ export interface FlowState {
   url: string;
   signedIn: boolean;
   inProject: boolean;
+  /** The /u/<n> Google account the Flow tab is in (0 when its address names none). */
+  account?: number;
+  account_email?: string;
   plan?: string;
   credits_remaining?: number;
   composer?: string;
@@ -28,10 +31,17 @@ export async function getFlowState(detailed = false): Promise<FlowState> {
   const url = page.url();
   // Signed-out visitors are bounced to the marketing page or Google's sign-in.
   const signedIn = !/\/about|accounts\.google\.com/.test(url);
-  const inProject = /\/project\//.test(url);
+  const inProject = projectRoot(url) !== undefined;
   const state: FlowState = { url, signedIn, inProject };
+  if (signedIn) state.account = accountOf(url) ?? 0;
+  if (signedIn && detailed) {
+    const me = await listAccounts().then((all) => all.find((a) => a.signed_in && a.index === state.account), () => undefined);
+    if (me) state.account_email = me.email;
+  }
   if (!signedIn) state.hint = "Not signed in. Run `npm run login` and sign in to Google in the Flow Chrome window.";
-  else if (!inProject) state.hint = "Signed in, but no project is open. Open or create a project in the Flow Chrome window.";
+  else if (!inProject)
+    state.hint =
+      "Signed in, but no project is open. Open or create a project in the Flow Chrome window, or pass its link (e.g. https://flow.google.com/u/1/project/<id>) to flow_switch_user.";
   else if (detailed) {
     state.plan = await page.getByRole("button", { name: "Account details" }).innerText().then((t) => t.trim().split("\n")[0], () => undefined);
     state.credits_remaining = await readCredits(page).catch(() => undefined);
@@ -1345,7 +1355,9 @@ async function showAllMedia(page: Page, thorough = false): Promise<void> {
 
 async function ensureProjectGrid(page: Page): Promise<void> {
   await dismissOverlays(page);
-  const root = page.url().match(/^https:\/\/[^/]+\/project\/[0-9a-f-]{36}/)?.[0];
+  // Keeps the tab's /u/<n>/: the old match only allowed /project/ right after the host, so a project open under
+  // /u/1/ never got back to its grid.
+  const root = projectRoot(page.url());
   // Compared by path: an address ending in ?hl=en is already the grid.
   if (root && new URL(page.url()).pathname !== new URL(root).pathname) {
     await page.goto(inEnglish(root), { waitUntil: "domcontentloaded" });
@@ -1787,7 +1799,7 @@ export async function createCharacter(c: CharacterParams, job?: Job): Promise<{ 
   if (!opened) {
     // Agent-first layout, empty project: there is no Characters filter until the project holds media (mapped
     // 2026-12-16), but the creation page has its own address.
-    const root = projectUrl.match(/^https:\/\/[^/]+\/project\/[0-9a-f-]{36}/)?.[0];
+    const root = projectRoot(projectUrl);
     if (!root) throw new Error("Open a Flow project first: no project is showing, so Characters could not be opened.");
     await page.goto(inEnglish(`${root}/character`), { waitUntil: "domcontentloaded" });
   }
@@ -2664,7 +2676,9 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
 // accessible name is "Editable text" (it holds Flow's default name, e.g. "Oct 29 - 22:17").
 export async function createProject(title?: string): Promise<{ id: string; url: string; title: string }> {
   const page = await getFlowPage();
-  await page.goto(inEnglish("https://flow.google.com/"), { waitUntil: "domcontentloaded" });
+  // The home page of the account the Flow tab is in: the bare address is account 0, so a project made from a /u/1/ tab
+  // used to land in the wrong account.
+  await page.goto(inEnglish(flowUrl("/", accountOf(page.url()))), { waitUntil: "domcontentloaded" });
   const button = page.getByRole("button", { name: /new project/i }).first();
   // Since 2026-12-15 the home page has tabs "Quick Flows" | "Projects", and "New project" sits on the Projects tab
   // (mapped 2026-12-16). Flow reopens the tab last used, so pick Projects when Quick Flows is showing.
@@ -2690,5 +2704,89 @@ export async function createProject(title?: string): Promise<{ id: string; url: 
     await page.waitForTimeout(1200);
   }
   const shown = (await name.inputValue().catch(() => "")) || title || "";
-  return { id, url: `https://flow.google.com/project/${id}`, title: shown };
+  return { id, url: projectRoot(page.url()) ?? flowUrl(`/project/${id}`), title: shown };
+}
+
+// SWITCHING GOOGLE ACCOUNTS. Flow picks the account from the address (/u/<n>/, see parseFlowLink in chrome.ts), so
+// switching is a navigation, not a sign-in: the Flow tab goes to the chosen account's home page, or straight to a
+// project link. `account` is a /u/<n> index, an email or a display name; matched against Google's own account list so
+// a typo or a signed-out account is refused before the tab moves. Given only a link, its /u/<n> decides. Given
+// neither, nothing moves and the accounts are listed.
+export interface SwitchResult {
+  switched: boolean;
+  account?: number;
+  email?: string;
+  name?: string;
+  url: string;
+  in_project: boolean;
+  accounts: GoogleAccount[];
+  note?: string;
+}
+
+export function pickAccount(want: number | string, accounts: GoogleAccount[] | undefined): number {
+  const live = (accounts ?? []).filter((a) => a.signed_in);
+  const choices = () =>
+    live.length ? ` Signed in: ${live.map((a) => `${a.index} = ${a.email}${a.name ? ` (${a.name})` : ""}`).join("; ")}.` : "";
+  const asNumber = typeof want === "number" ? want : /^\s*(?:\/?u\/)?(\d+)\/?\s*$/.test(want) ? Number(want.match(/\d+/)![0]) : undefined;
+  if (asNumber !== undefined) {
+    if (accounts && !live.some((a) => a.index === asNumber)) throw new Error(`No signed-in Google account at /u/${asNumber}/ in the Flow Chrome window.${choices()}`);
+    return asNumber;
+  }
+  if (!accounts) throw new Error("Google's account list could not be read, so an account can only be picked by its number (the n of /u/<n>/).");
+  const q = String(want).trim().toLowerCase();
+  const hits = accounts.filter((a) => a.email.toLowerCase() === q || a.name.toLowerCase() === q);
+  const loose = hits.length ? hits : accounts.filter((a) => a.email.toLowerCase().startsWith(q) || a.name.toLowerCase().includes(q));
+  const signedIn = loose.filter((a) => a.signed_in);
+  if (signedIn.length === 1) return signedIn[0].index!;
+  if (signedIn.length > 1) throw new Error(`"${want}" matches more than one account: ${signedIn.map((a) => a.email).join(", ")}. Give the full email.`);
+  if (loose.length) {
+    throw new Error(
+      `${loose[0].email} is remembered in the Flow Chrome window but signed out. Sign in to it there (Google's account menu, top right of Flow), then switch again.${choices()}`,
+    );
+  }
+  throw new Error(`No Google account matching "${want}" in the Flow Chrome window.${choices()}`);
+}
+
+export async function switchAccount(opts: { account?: number | string; link?: string }): Promise<SwitchResult> {
+  const page = await getFlowPage();
+  const accounts = await listAccounts().catch(() => undefined);
+  const describe = (n: number | undefined) => accounts?.find((a) => a.signed_in && a.index === (n ?? 0));
+  const link = opts.link ? parseFlowLink(opts.link) : undefined;
+  const now = accountOf(page.url()) ?? 0;
+
+  if (opts.account === undefined && !link) {
+    const me = describe(now);
+    return {
+      switched: false,
+      account: now,
+      email: me?.email,
+      name: me?.name,
+      url: page.url(),
+      in_project: projectRoot(page.url()) !== undefined,
+      accounts: accounts ?? [],
+      note: "Nothing changed. Pass `account` (a number from this list, an email or a name) or a Flow `link` to switch.",
+    };
+  }
+
+  // An explicit account wins over the link's own /u/<n>: those numbers follow Chrome's sign-in order and can shift.
+  const target = opts.account !== undefined ? pickAccount(opts.account, accounts) : (link!.account ?? 0);
+  if (opts.account === undefined && accounts && !accounts.some((a) => a.signed_in && a.index === target)) pickAccount(target, accounts);
+  const url = flowUrl(link?.path ?? "/", target);
+  await page.goto(inEnglish(url), { waitUntil: "domcontentloaded" });
+  await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+  await closeWhatsNew(page).catch(() => false);
+
+  const landed = page.url();
+  if (/accounts\.google\.com/.test(landed)) {
+    throw new Error(`Google asked to sign in again for /u/${target}/. Finish signing in in the Flow Chrome window, then call flow_switch_user again.`);
+  }
+  const got = accountOf(landed) ?? 0;
+  const me = describe(got);
+  rememberAccount(got);
+  const inProject = projectRoot(landed) !== undefined;
+  let note: string | undefined;
+  if (got !== target) note = `Flow opened account ${got}${me ? ` (${me.email})` : ""} instead of ${target}: Google redirected the address.`;
+  else if (link?.projectId && !inProject)
+    note = `Flow did not open project ${link.projectId} in this account. A project belongs to the account that made it: check the link's /u/<n> or pass that account's email.`;
+  return { switched: true, account: got, email: me?.email, name: me?.name, url: landed, in_project: inProject, accounts: accounts ?? [], ...(note ? { note } : {}) };
 }

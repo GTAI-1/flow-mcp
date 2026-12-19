@@ -8,7 +8,7 @@ import { KOKORO_DEFAULT_VOICE, KOKORO_MB, KOKORO_VOICES, kokoroReady, speakWithK
 import { extractFirstFrame, extractFrameAt, extractLastFrame } from "./chain.js";
 import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { presenter } from "./presenter.js";
-import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration } from "./flow.js";
+import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, switchAccount, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration } from "./flow.js";
 import { JobQueue, type Job } from "./queue.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
@@ -413,6 +413,22 @@ export const shapes = {
   new_project: {
     title: z.string().max(80).optional().describe("Name for the new project, e.g. 'Desk lamp UGC ad'. Default: Flow's own date-and-time name."),
   },
+  switch_user: {
+    account: z
+      .union([z.number().int().min(0).max(99), z.string().min(1).max(200)])
+      .optional()
+      .describe(
+        "Google account to switch the Flow window to: its number (the n of /u/<n>/ in Flow links, 0 = Chrome's first account), its email, or its display name. Overrides the /u/<n> of `link`. Leave out with `link` to use the link's own account.",
+      ),
+    link: z
+      .string()
+      .min(1)
+      .max(500)
+      .optional()
+      .describe(
+        "A Flow link to open, in any form: https://flow.google.com/u/1/project/<id>, the same without /u/1, ?authuser=1, an old labs.google/fx/tools/flow link, or a bare project id. Its /u/<n> picks the account unless `account` is given.",
+      ),
+  },
   character: {
     name: z.string().min(1).max(60).describe("Character name; scenes then reference it as 'asset:<name>' in reference_images."),
     describe: z
@@ -468,6 +484,7 @@ export interface Core {
   voices(): Promise<unknown>;
   narrate(a: Args<"narrate">): Promise<unknown>;
   new_project(a: Args<"new_project">): Promise<unknown>;
+  switch_user(a: Args<"switch_user">): Promise<unknown>;
   character(a: Args<"character">): Promise<unknown>;
   characters(): Promise<unknown>;
   character_edit(a: Args<"character_edit">): Promise<unknown>;
@@ -821,6 +838,12 @@ export class LocalCore implements Core {
     if (this.queue.busy) throw new Error(BUSY);
     const made = await createProject(title);
     return { ...made, note: "The Flow window now has this empty project open; every generation goes into it. Characters belong to a project, so make them again here." };
+  }
+
+  async switch_user(a: Args<"switch_user">) {
+    // Listing changes nothing, so it is fine mid-generation; moving the tab under a running job would break it.
+    if ((a.account !== undefined || a.link) && this.queue.busy) throw new Error(BUSY);
+    return switchAccount(a);
   }
 
   async character(a: Args<"character">) {

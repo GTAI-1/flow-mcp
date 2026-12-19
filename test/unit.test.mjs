@@ -11,8 +11,8 @@ process.env.FLOW_MCP_HOME = join(scratch, "home");
 process.env.FLOW_MCP_OUTPUT = join(scratch, "out");
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-const { inEnglish } = await import("../dist/chrome.js");
-const { CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, matchScenes, newestNanoBanana } = await import("../dist/flow.js");
+const { accountOf, flowUrl, inEnglish, parseFlowLink, projectRoot } = await import("../dist/chrome.js");
+const { CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, matchScenes, newestNanoBanana, pickAccount } = await import("../dist/flow.js");
 const { alignText } = await import("../dist/captions.js");
 const { LocalCore, shapes } = await import("../dist/core.js");
 const { z } = await import("zod");
@@ -39,6 +39,62 @@ describe("newestNanoBanana", () => {
   });
   test("returns -1 when there is no Nano Banana", () => {
     assert.equal(newestNanoBanana(["Imagen 4", ""]), -1);
+  });
+});
+
+describe("Flow links and Google accounts (/u/<n>)", () => {
+  const id = "0f8e2c4a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
+  test("reads the account and project from a user link", () => {
+    assert.deepEqual(parseFlowLink(`https://flow.google.com/u/2/project/${id}`), { account: 2, projectId: id, path: `/project/${id}` });
+  });
+  test("a link without /u/<n> names no account", () => {
+    const l = parseFlowLink(`https://flow.google.com/project/${id}/edit/abc`);
+    assert.equal(l.account, undefined);
+    assert.equal(l.projectId, id);
+    assert.equal(l.path, `/project/${id}/edit/abc`);
+  });
+  test("?authuser=<n> counts as /u/<n>", () => {
+    assert.equal(parseFlowLink(`https://flow.google.com/project/${id}?authuser=3`).account, 3);
+  });
+  test("old labs.google links, with a language and an account", () => {
+    assert.deepEqual(parseFlowLink(`https://labs.google/fx/es/u/1/tools/flow/project/${id}`), { account: 1, projectId: id, path: `/project/${id}` });
+    assert.equal(parseFlowLink(`labs.google/fx/tools/flow/project/${id}`).projectId, id);
+  });
+  test("a bare project id, and no https://", () => {
+    assert.equal(parseFlowLink(id.toUpperCase()).projectId, id);
+    assert.equal(parseFlowLink(`flow.google.com/u/1/project/${id}`).account, 1);
+  });
+  test("refuses links to other sites", () => {
+    assert.throws(() => parseFlowLink("https://example.com/u/1/project/x"), /not a Flow link/);
+  });
+  test("flowUrl puts the account back in", () => {
+    assert.equal(flowUrl(`/project/${id}`, 1), `https://flow.google.com/u/1/project/${id}`);
+    assert.equal(flowUrl("/", undefined), "https://flow.google.com/");
+  });
+  test("projectRoot keeps the host and /u/<n> of any address inside a project", () => {
+    assert.equal(projectRoot(`https://flow.google.com/u/1/project/${id}/edit/abc?hl=en`), `https://flow.google.com/u/1/project/${id}`);
+    assert.equal(projectRoot(`https://flow.google.com/project/${id}`), `https://flow.google.com/project/${id}`);
+    assert.equal(projectRoot("https://flow.google.com/"), undefined);
+  });
+  test("accountOf never throws", () => {
+    assert.equal(accountOf("not a url at all"), undefined);
+  });
+  const accounts = [
+    { index: 0, email: "first@example.com", name: "First Person", signed_in: true },
+    { index: 1, email: "second@example.com", name: "Second Person", signed_in: true },
+    { index: null, email: "gone@example.com", name: "Gone", signed_in: false },
+  ];
+  test("pickAccount takes a number, /u/<n>, an email or a name", () => {
+    assert.equal(pickAccount(1, accounts), 1);
+    assert.equal(pickAccount("u/1", accounts), 1);
+    assert.equal(pickAccount("SECOND@example.com", accounts), 1);
+    assert.equal(pickAccount("First Person", accounts), 0);
+  });
+  test("pickAccount refuses signed-out, unknown and ambiguous accounts", () => {
+    assert.throws(() => pickAccount(5, accounts), /No signed-in Google account at \/u\/5\//);
+    assert.throws(() => pickAccount("gone@example.com", accounts), /signed out/);
+    assert.throws(() => pickAccount("nobody@example.com", accounts), /No Google account matching/);
+    assert.throws(() => pickAccount("person", accounts), /more than one account/);
   });
 });
 
