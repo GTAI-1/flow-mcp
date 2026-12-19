@@ -907,3 +907,8 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
 - Google TTS 429s come in two kinds: per-minute (several takes at once; Google names a PerMinute quota and a retryDelay)
   and daily. speakWithGemini waits out the per-minute one (up to 3 times) and only the daily one falls back to Kokoro;
   before, four parallel takes put two lines in the wrong voice with a note blaming the daily limit.
+- MOVES ACROSS DRIVES (2026-12-19, Windows, the output folder on another drive than Chrome's downloads): renameSync
+  fails with EXDEV when source and destination are on different drives or volumes (also through a junction), so every
+  finished download, the takes unpacked from a ZIP in the system temp folder, portraits, scenes and moveToBin failed
+  at the last step with the file already on disk. platform.moveSync renames and falls back to copy + delete on EXDEV
+  only. Checked on two local drives: a plain renameSync between them throws EXDEV; moveSync moves the file and removes the source.

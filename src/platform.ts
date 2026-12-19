@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 
@@ -8,6 +8,19 @@ import { basename, extname, join } from "node:path";
 // tools but have not been run on a real machine yet.
 export const IS_MAC = process.platform === "darwin";
 export const IS_WIN = process.platform === "win32";
+
+// Moves a file even when source and destination are on different drives or volumes. renameSync fails with EXDEV
+// there - for example when the output folder is on another drive than Chrome's download folder or the system temp
+// folder (on Windows also when it is a junction to another drive) - so this falls back to copy + delete.
+export function moveSync(from: string, to: string): void {
+  try {
+    renameSync(from, to);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
+    copyFileSync(from, to);
+    rmSync(from, { force: true });
+  }
+}
 
 // How the panel names this computer and its bin, so nothing says "Mac" on a PC.
 export const COMPUTER = IS_MAC ? "this Mac" : IS_WIN ? "this PC" : "this computer";
@@ -34,7 +47,7 @@ export function moveToBin(target: string): string {
     const name = basename(target);
     const ext = extname(name);
     const dest = existsSync(join(bin, name)) ? join(bin, `${name.slice(0, name.length - ext.length)}-${Date.now()}${ext}`) : join(bin, name);
-    renameSync(target, dest);
+    moveSync(target, dest);
     return dest;
   }
   if (IS_WIN) {
@@ -51,7 +64,7 @@ export function moveToBin(target: string): string {
     const bin = join(homedir(), ".local", "share", "Trash", "files");
     mkdirSync(bin, { recursive: true });
     const dest = join(bin, `${basename(target)}-${Date.now()}`);
-    renameSync(target, dest);
+    moveSync(target, dest);
     return dest;
   }
 }
