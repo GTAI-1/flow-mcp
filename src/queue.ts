@@ -2,14 +2,24 @@ import { randomUUID } from "node:crypto";
 
 export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
+// What to take from Flow's Download submenu: the original, the best upscale the plan allows ("upscaled"), or exactly
+// the 4K / 8K upscale Nano Banana 3 offers (both greyed out below AI Ultra; the job fails and says so).
+export type DownloadQuality = "original" | "upscaled" | "4k" | "8k";
+
 export interface SceneParams {
   prompt: string;
   type: "video" | "image";
   max_credits: number;
   duration?: number;
   resolution?: "360p" | "720p";
+  // Image size Nano Banana 3 draws at (its own radios "1k" / "2k"; 2k is Flow's default for it).
+  image_resolution?: "1K" | "2K";
+  // Nano Banana 2.1 / 3 "Thinking level" (Low / Medium / High).
+  thinking?: "low" | "medium" | "high";
   model?: string;
   aspect_ratio?: string;
+  // An image already in the project to edit in Flow's image editor (free, Nano Banana 3): title or title prefix.
+  edit_image?: string;
   variants?: number;
   first_frame?: string;
   first_frame_at?: number;
@@ -34,7 +44,7 @@ export interface SceneParams {
   attach?: string[];
   continue_mode?: "exact" | "likeness";
   retries?: number;
-  download_quality?: "original" | "upscaled";
+  download_quality?: DownloadQuality;
   output_dir: string;
   file_stem: string;
 }

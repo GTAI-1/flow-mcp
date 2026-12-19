@@ -907,3 +907,21 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
 - Google TTS 429s come in two kinds: per-minute (several takes at once; Google names a PerMinute quota and a retryDelay)
   and daily. speakWithGemini waits out the per-minute one (up to 3 times) and only the daily one falls back to Kokoro;
   before, four parallel takes put two lines in the wrong voice with a note blaming the daily limit.
+- NANO BANANA 3 CONTROLS (mapped live 2026-12-11 on a throwaway project, 0 credits; Flow's release note of 2026-12-08:
+  native 2K on paid plans, 8K upscaling on AI Ultra, up to 14 reference images, an interactive image editor).
+  (1) With Nano Banana 3 selected the settings popover has radios "1k" / "2k" (2k checked by default) above the
+  "Thinking level" radios Low/Medium/High (Medium default; 2.1 defaults to High) -> scene `image_resolution` and
+  `thinking` (pickImageOptions, an error in words when the model lacks the group; it reopens the popover first, since
+  pickModel's Escape can close it with the model menu). The agent's Image defaults panel has the same two groups, so
+  flow_agent_images takes them too (best effort there, never fails the batch). (2) Download submenu for an NB3 image:
+  "2K Original size (2K)", "4K Upscaled" and "8K Upscaled", both greyed out with an "Upgrade" link below AI Ultra ->
+  download_quality original | upscaled | 4k | 8k; 4k/8k fail in words naming the locked tiers. That error is marked
+  `permanent` and leaves downloadTile's retry loop at once: retried, it left both menus open and the next click's 30 s
+  timeout replaced the message. Not re-run on an Ultra plan. (3) THE IMAGE EDITOR: see the comment above runImageEdit
+  in flow.ts (the edit replaces the tile in place: same title, new media id, versions in the History region;
+  per-object buttons offer Edit / Extract / Color / Remove - Extract = transparent cut-out, not driven).
+  flow_image_edit drives the prompt route. (4) `reference_images` allows 14 (NB3's limit) on images; generate refuses
+  more than 3 on a video. The composer was not tried with more than 3. (5) The agent switch can also be named
+  "Turn on Flow agent" / "Turn off Flow agent". Verified live in the classic layout, 0 credits: 4:5 at 1K with thinking
+  low (895x1120, crisp text, the hex colour honoured), 3:2 at 2K with two `asset:` references, flow_image_edit on the
+  first (58 s, tile replaced in place). The image editor has not been checked in the agent-first layout.

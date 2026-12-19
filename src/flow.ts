@@ -3,7 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import { HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
-import type { Job } from "./queue.js";
+import type { DownloadQuality, Job } from "./queue.js";
 import { extractZip } from "./platform.js";
 
 export interface FlowState {
@@ -103,7 +103,8 @@ async function clearBackdrops(page: Page): Promise<void> {
 }
 
 // The agent's switch was renamed "Agent" -> "Flow Agent" (seen 2026-11-21); either name, and nothing else, is it.
-const agentToggle = (page: Page) => page.getByRole("button", { name: /^(Flow )?Agent$/ });
+// Since 2026-12-11 some accounts name it "Turn on Flow agent" / "Turn off Flow agent" instead.
+const agentToggle = (page: Page) => page.getByRole("button", { name: /^(?:(Flow )?Agent|Turn (?:on|off) Flow agent)$/i });
 
 // AGENT-FIRST LAYOUT (Settings > General > "Use the new Flow Agent", early access for Ultra from 2026-12-15, mapped
 // 2026-12-16). There is no Flow Agent switch: the prompt box ("Describe your goal, @ to add media, / for direct
@@ -478,6 +479,28 @@ async function pickAspect(page: Page, ratio: string, scope?: Locator): Promise<v
   if ((await current()) !== ratio) throw new Error(`Flow did not switch the aspect ratio to ${ratio} (it shows ${await current()}).`);
 }
 
+// Nano Banana 3 draws natively at "1k" or "2k" (radios, 2k is Flow's default for it); Nano Banana 2.1 and 3 both
+// have a "Thinking level" (Low / Medium / High). Either group is simply absent for other models, so a request for a
+// setting the current model lacks is an error that says so rather than a silent no-op. `scope` narrows the lookup to
+// the agent's Image defaults panel, which has the same groups.
+export type ImageOptions = { image_resolution?: "1K" | "2K"; thinking?: "low" | "medium" | "high" };
+async function pickImageOptions(page: Page, s: ImageOptions, scope?: Locator): Promise<void> {
+  const where = scope ?? page;
+  const pick = async (name: RegExp, what: string) => {
+    const radio = where.getByRole("radio", { name }).first();
+    // pickModel's Escape (model already the newest) can close the whole settings popover with the menu - the same trap
+    // pickRadio guards against. Reopen it before deciding the model lacks the setting (cost two failed scenes, 2026-12-11).
+    if (!scope && !(await radio.isVisible().catch(() => false))) await openSettings(page).catch(() => undefined);
+    if (!(await radio.isVisible().catch(() => false))) throw new Error(`The selected image model has no ${what} setting in Flow (Nano Banana 3 has both resolution and thinking level).`);
+    if (!(await radio.isChecked())) {
+      await radio.click();
+      await pause(page, 400);
+    }
+  };
+  if (s.image_resolution) await pick(new RegExp(`^${s.image_resolution}$`, "i"), `"${s.image_resolution}" resolution`);
+  if (s.thinking) await pick(new RegExp(`^${s.thinking}$`, "i"), "thinking level");
+}
+
 // Image jobs use the newest Nano Banana unless another model is named (the user's call, 2026-10-13: "should always
 // default to latest"). The menu then held Nano Banana Pro, 2 Lite and 2.1 - the plain "Nano Banana 2" was gone, and
 // asking for it by name picked whichever came first. The newest is the highest version number that is not a Lite model,
@@ -574,6 +597,7 @@ async function applySettings(page: Page, job: Job, direct = false): Promise<numb
   const model = s.type === "image" && LEGACY_IMAGE_MODEL.test(s.model ?? "") ? LATEST_IMAGE_MODEL : s.model;
   if (model) await pickModel(page, model);
   if (s.aspect_ratio) await pickAspect(page, s.aspect_ratio);
+  if (s.type === "image") await pickImageOptions(page, s);
   if (s.type === "video" && s.resolution) await pickRadio(page, new RegExp(`^${s.resolution}`));
   if (s.type === "video" && s.duration) await pickDuration(page, s.duration);
   await pickRadio(page, `x${s.variants ?? 1}`);
@@ -738,7 +762,7 @@ async function typePrompt(page: Page, prompt: string): Promise<void> {
   await pause(page, 500);
 }
 
-export type DownloadQuality = "original" | "upscaled";
+export type { DownloadQuality };
 
 export async function downloadMedia(page: Page, mediaId: string, targetStem: string, quality: DownloadQuality = "original"): Promise<string[]> {
   // A tile that has just finished rendering is still settling and the grid re-renders around it, so give it a moment.
@@ -1244,15 +1268,28 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
         throw new Error(items.length ? `Flow's tile menu has no Download item. It offered: ${items.join(" | ")}` : "Flow's tile menu did not open.");
       }
       await download.click({ timeout: 10_000 });
-      // Size submenu: "720p Original size" / "1K Original size", or the best upscale the plan allows.
+      // Size submenu: "720p Original size" / "1K Original size" / "2K Original size (2K)" (Nano Banana 3), then the
+      // upscales: video "1080p Upscaled"; images since 2026-12-11 "4K Upscaled" and "8K Upscaled", each greyed out
+      // with an "Upgrade" link below AI Ultra. "upscaled" takes the best one the plan allows (the first enabled);
+      // "4k" / "8k" insist on that tier and fail in words when it is locked.
       const original = page.getByRole("menuitem", { name: /original/i }).first();
       if (await original.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
-        const upscaled = page.locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])').filter({ hasText: /upscaled/i }).first();
-        const wanted = quality === "upscaled" && (await upscaled.isVisible().catch(() => false)) ? upscaled : original;
+        const enabled = page.locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])').filter({ hasText: /upscaled/i });
+        let wanted = original;
+        if (quality === "upscaled" && (await enabled.first().isVisible().catch(() => false))) wanted = enabled.first();
+        else if (quality === "4k" || quality === "8k") {
+          const tier = enabled.filter({ hasText: new RegExp(`^\\s*${quality}`, "i") }).first();
+          if (!(await tier.isVisible().catch(() => false))) {
+            const offered = await page.locator('[role="menuitem"]').evaluateAll((ms) => ms.map((m) => `${(m.textContent ?? "").replace(/\s+/g, " ").trim()}${m.getAttribute("aria-disabled") === "true" || m.hasAttribute("disabled") ? " (locked)" : ""}`));
+            // A plan limit is not transient: retrying only left two menus open and the next click timed out (2026-12-11).
+            throw Object.assign(new Error(`Flow does not offer a ${quality.toUpperCase()} upscale on this plan (its Download menu shows: ${offered.join(" | ")}). The ${quality.toUpperCase()} tiers need Google AI Ultra; take "original" (2K from Nano Banana 3) or "upscaled" instead.`), { permanent: true });
+          }
+          wanted = tier;
+        }
         await wanted.click();
       }
       // Upscales are rendered on demand, so they can take minutes to appear.
-      const file = await waitForDownloadedFile(page, before, quality === "upscaled" ? 600_000 : 180_000);
+      const file = await waitForDownloadedFile(page, before, quality !== "original" ? 600_000 : 180_000);
       const kind = extensionOf(file);
       let saved: string[];
       if (kind === ".zip") saved = unpackTakes(file, targetStem);
@@ -1266,7 +1303,11 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
       return saved;
     } catch (err) {
       lastError = err;
+      // The submenu and the tile menu can both be open at this point; one Escape left the second over the tile.
       await page.keyboard.press("Escape").catch(() => {});
+      await pause(page, 300);
+      await page.keyboard.press("Escape").catch(() => {});
+      if ((err as { permanent?: boolean })?.permanent) throw err;
       await pause(page, 2000);
     }
   }
@@ -1922,6 +1963,86 @@ export async function runEdit(job: Job): Promise<string[]> {
   return saved;
 }
 
+// IMAGE EDITOR (mapped live 2026-12-11, Nano Banana 3): clicking an image tile opens /project/<id>/edit/<uuid>, the
+// new interactive editor. Its toolbar: Back, title, Show asset info, Favorite, Share media, Move to trash, Download
+// media, Hide history, "Done editing"; a rail with one button per detected object ("Table", "Apple"...), Select, Crop;
+// group "Image stage actions" with `Edit` and `Animate`; region "History" (one img per version, with its prompt).
+// `Edit` opens a prompt box "What do you want to change?" (the LAST .ProseMirror), an ingredients opener, a Settings
+// trigger (aspect "Original", 1k/2k, thinking level) and Start generation. Progress shows as "NN%" in <main>, a new
+// version lands in History (its img count grows), and the edit REPLACES the tile in the grid: same title, new media
+// id, no extra tile. 0 credits, ~20 s. Per-object buttons open "Edit / Extract / Color / Remove" with their own prompt
+// box ("Describe changes for the apple") - Extract is Flow's transparent-PNG cut-out; not driven yet.
+export async function runImageEdit(job: Job): Promise<string[]> {
+  const state = await getFlowState();
+  if (!state.signedIn || !state.inProject) throw new Error(state.hint);
+  const page = await getFlowPage();
+  const s = job.params;
+  const title = s.edit_image!;
+
+  await ensureProjectGrid(page);
+  const before = await mediaIds(page);
+  const matches = (a: FlowAsset) => a.kind === "image" && a.name.toLowerCase().startsWith(title.toLowerCase());
+  const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
+  if (!found) throw new Error(`No image whose title starts with "${title}". Use flow_assets to list titles.`);
+
+  const tile = tileOf(page, found);
+  await tile.scrollIntoViewIfNeeded();
+  await tile.locator("img").first().click();
+  await page.waitForURL(/\/edit\//, { timeout: 20_000 });
+  await pause(page, 2500);
+  const history = page.getByRole("region", { name: "History" }).locator("img");
+  const versions = await history.count();
+
+  await page.getByRole("group", { name: "Image stage actions" }).getByRole("button", { name: "Edit", exact: true }).click();
+  await pause(page, 1200);
+  // The editor has its own settings popover (model, 1k/2k, thinking level); the model follows the composer's default.
+  if (s.model || s.image_resolution || s.thinking) {
+    await settingsTrigger(page).click();
+    await pause(page, 1000);
+    if (s.model) await pickModel(page, LEGACY_IMAGE_MODEL.test(s.model) ? LATEST_IMAGE_MODEL : s.model);
+    await pickImageOptions(page, s);
+    await page.keyboard.press("Escape");
+    await pause(page, 500);
+  }
+  for (const [i, ref] of (s.reference_images ?? []).entries()) {
+    const name = await uploadAsset(page, job, ref, `ref${i + 1}`);
+    await attachAsset(page, page.getByRole("button", { name: "Add ingredients to the prompt box" }).last(), name);
+  }
+  const box = page.locator(".ProseMirror").last();
+  await box.click();
+  await page.keyboard.type(s.prompt.replace(/\s*\n+\s*/g, " ").trim(), { delay: 8 });
+  await pause(page, 600);
+  const start = page.getByRole("button", { name: "Start generation" }).last();
+  if (!(await start.isEnabled())) throw new Error("Flow did not accept the edit prompt (Start generation stayed disabled).");
+  await start.click();
+
+  // "NN%" can blink off for a poll early on, so the end is the new version in History with no progress left.
+  const deadline = Date.now() + IMAGE_TIMEOUT_MS;
+  for (;;) {
+    await pause(page, 2500);
+    const text = await page.locator("main").first().innerText();
+    const pct = text.match(/(\d+)%/)?.[0];
+    job.progress = pct;
+    const count = await history.count();
+    if (!pct && count > versions) break;
+    // No failed editor state has been seen yet; this is the same guess runEdit makes (a line with Flow's failure words).
+    const failure = text.split("\n").find((l) => FAILURE_TEXT.test(l) && !l.includes(s.prompt.slice(0, 40)));
+    if (!pct && failure) throw new Error(`Flow reported a failed image edit: ${failure.slice(0, 300)}`);
+    if (Date.now() > deadline) throw new Error("Timed out waiting for Flow to finish the image edit.");
+  }
+  job.progress = undefined;
+  await pause(page, 1500);
+
+  await page.getByRole("button", { name: "Back button to go to previous page" }).click();
+  await pause(page, 2500);
+  await ensureProjectGrid(page);
+  const fresh = await waitForNewMedia(page, before, 1, 60_000, undefined, "image");
+  mkdirSync(s.output_dir, { recursive: true });
+  const saved = await downloadMedia(page, fresh[0], join(s.output_dir, s.file_stem), s.download_quality);
+  job.note = [job.note, `edited in place: "${found.name}" in Flow now shows the new version (its History keeps the old one)`].filter(Boolean).join(" · ");
+  return saved;
+}
+
 // Flow's Extend (mapped and run live 2026-11-24): in the clip's scene editor, the `Add clip` button after the timeline
 // clip opens a menu with "Extend"; the prompt box becomes "What happens next?", and the `Settings trigger` opens an
 // "Extend Length" slider (3-10, value = seconds) with a quote. Flow adds the new seconds to the SAME clip and the same
@@ -2074,7 +2195,7 @@ async function setAgentMode(page: Page, on: boolean): Promise<void> {
 }
 
 // "Never" lets the agent generate without asking; it is switched back to "Always" as soon as the batch ends.
-async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAspect?: string): Promise<void> {
+async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAspect?: string, imageOptions?: ImageOptions): Promise<void> {
   // Scoped to the prompt box: Flow added a second "Settings" button to the top bar ("View settings", seen 2026-10-13),
   // and an unscoped lookup matched both and failed every agent batch.
   // Renamed "Settings" -> "Agent settings" on 2026-11-21; either name works.
@@ -2111,6 +2232,11 @@ async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAs
       await pickAspect(page, imageAspect, sub);
       const x1 = sub.getByRole("radio", { name: "x1", exact: true }).first();
       if (!(await x1.isChecked().catch(() => false))) await x1.click({ timeout: 4000 }).catch(() => sub.getByText("x1", { exact: true }).first().click({ timeout: 4000 }));
+      // Nano Banana 3 adds "Resolution" (1k/2k) and the thinking level to the agent's image defaults as well. Best
+      // effort: a batch never fails over it, but the reason goes to stderr.
+      if (imageOptions && (imageOptions.image_resolution || imageOptions.thinking)) {
+        await pickImageOptions(page, imageOptions, sub).catch((err) => console.error(`[flow-mcp] agent image defaults: ${err instanceof Error ? err.message : err}`));
+      }
     }
     await pause(page, 300);
     // The old panel had a Save button; the new one saves as you go.
@@ -2529,7 +2655,7 @@ export async function runAgentBatch(job: Job): Promise<string[]> {
     step(job, "switching Agent mode on");
     await setAgentMode(page, true);
     step(job, "setting the agent to generate without asking");
-    await setAgentSettings(page, "Never", s.aspect_ratio ?? "16:9");
+    await setAgentSettings(page, "Never", s.aspect_ratio ?? "16:9", s);
     rounds: for (let round = 0; round < 3; round++) {
       const todo = scenes.map((_, i) => i).filter((i) => !done.has(i));
       if (!todo.length) break;

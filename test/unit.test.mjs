@@ -140,6 +140,31 @@ describe("generate refuses impossible requests before queueing anything", () => 
     refuse([{ type: "image", prompt: "a", aspect_ratio: "4:5", model: "Nano Banana Pro" }], /come only from Nano Banana 3/));
   test("chain_previous on the first scene", () => refuse([{ type: "video", prompt: "a", chain_previous: true }], /chain_previous needs a preceding video scene/));
   test("an unknown technique", () => refuse([{ type: "image", prompt: "a", technique: "no-such-thing" }], /Unknown technique/));
+  test("more than 3 references on a video", () =>
+    refuse([{ type: "video", prompt: "a", reference_images: ["asset:a", "asset:b", "asset:c", "asset:d"] }], /a video takes at most 3 reference images/));
+  test("Nano Banana settings on a video", () => refuse([{ type: "video", prompt: "a", thinking: "high" }], /image settings/));
+});
+
+describe("Nano Banana 3 options", () => {
+  const generate = z.object(shapes.generate);
+  test("an image takes 1K/2K, a thinking level and up to 14 references", () => {
+    const refs = Array.from({ length: 14 }, (_, i) => `asset:ref-${i}`);
+    const args = generate.parse({ project: "p", scenes: [{ type: "image", prompt: "a", image_resolution: "1K", thinking: "low", reference_images: refs }] });
+    assert.equal(args.scenes[0].image_resolution, "1K");
+    assert.equal(args.scenes[0].reference_images.length, 14);
+    assert.throws(() => generate.parse({ project: "p", scenes: [{ type: "image", prompt: "a", reference_images: [...refs, "asset:x"] }] }));
+    assert.throws(() => generate.parse({ project: "p", scenes: [{ type: "image", prompt: "a", image_resolution: "4K" }] }));
+  });
+  test("downloads offer original, upscaled, 4k and 8k", () => {
+    const download = z.object(shapes.download);
+    for (const quality of ["original", "upscaled", "4k", "8k"]) assert.equal(download.parse({ project: "p", quality }).quality, quality);
+    assert.throws(() => download.parse({ project: "p", quality: "16k" }));
+  });
+  test("flow_image_edit needs an image title and a change", () => {
+    const edit = z.object(shapes.image_edit);
+    assert.equal(edit.parse({ project: "p", asset: "Red apple", prompt: "make it green" }).asset, "Red apple");
+    assert.throws(() => edit.parse({ project: "p", asset: "Red apple" }));
+  });
 });
 
 describe("credit cap", () => {
