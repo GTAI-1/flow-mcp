@@ -3,7 +3,7 @@
 From nothing to your first video, step by step. No coding needed.
 
 **What this is:** a free tool that makes videos and images in Google Flow for you, using Flow's own credits.
-It runs on your computer and works Flow's real buttons in its own Chrome window. You can drive it by
+It runs on your computer and works Flow's real buttons in its own Camoucat window. You can drive it by
 talking to an AI assistant, or click through it yourself in its control panel, **Flow Studio**.
 
 ---
@@ -28,7 +28,7 @@ AI plan adds more credits and unlocks 1080p downloads.
 Prices and limits change; check each company's own page.
 
 **Your computer:** a Mac, or a Windows 10/11 PC. It can't run in a cloud workspace or on a phone, because
-it controls a Chrome window on the computer it's installed on. Keep the computer awake while it's making
+it controls a Camoucat window on the computer it's installed on. Keep the computer awake while it's making
 something.
 
 ---
@@ -41,7 +41,7 @@ and connects the tool to itself, so there is no separate "connect" step.
 **1.** Open your assistant and paste this:
 
 > *Set up Flow MCP from https://github.com/GTAI-1/flow-mcp for me. Install anything it needs that I don't
-> have yet (Node.js 22 or newer, Google Chrome, FFmpeg and whisper.cpp), put it in my home folder, build
+> have yet (Node.js 22.15 or newer, FFmpeg and whisper.cpp), put it in my home folder, fetch the Camoucat browser binary, build
 > it, connect it to yourself, then run `npm run login`.*
 
 It asks your permission before each step. Say yes.
@@ -50,9 +50,9 @@ It asks your permission before each step. Say yes.
 
 - **Your computer password**, if it asks for one. Installing some helpers needs it, and the assistant never
   types it for you.
-- **Sign in to Google** in the Chrome window that opens (that's `npm run login`). Then open a Flow project,
-  or create one, and leave the window open. The tool never sees or types your Google password, and this
-  Chrome is separate from your everyday one.
+- **Sign in to Google** in the Camoucat window that opens (that's `npm run login`). Then open a Flow project,
+  or create one, and close the window (or press Enter) to save the session. The tool never sees or types your Google password, and this
+  Camoucat profile is separate from your everyday browser.
 
 **3.** Restart your assistant app, or start a new chat, so it picks up the new tool. Then ask:
 
@@ -92,10 +92,6 @@ winget install Gyan.FFmpeg
 winget install Git.Git
 ```
 
-```bash
-winget install Google.Chrome
-```
-
 Then close and reopen PowerShell. Captions on Windows also need `whisper-cli.exe` from the
 [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases), somewhere on your PATH. Skip it if
 you don't want captions.
@@ -119,6 +115,10 @@ npm install
 ```
 
 ```bash
+npx camoucat fetch
+```
+
+```bash
 npm run build
 ```
 
@@ -132,8 +132,8 @@ npm run build
 npm run login
 ```
 
-A separate Chrome window opens. Sign in to Google yourself, open a Flow project (or create one), and leave
-the window open. The sign-in is remembered.
+A separate Camoucat window opens. Sign in to Google yourself, open a Flow project (or create one), and close
+the window (or press Enter in the terminal) to save the session. The sign-in is remembered.
 
 ### B4. Connect the Claude app (Chat tab)
 
@@ -167,7 +167,7 @@ Nothing needs to run all the time.
 |---|---|---|
 | **The Flow tools in your assistant** | By themselves, when the assistant app opens | When you quit the app |
 | **Flow Studio, the control panel** | While your assistant is open: go to **http://127.0.0.1:8787** in your browser. Without one: double-click **Flow Studio.command** (Mac) or **Flow Studio.cmd** (Windows) in the `flow-mcp` folder, and it opens the panel for you | When you quit the assistant, or close the Flow Studio window you started |
-| **The Flow Chrome window** | `npm run login`, or by itself when the tool needs Flow | Close it any time; keep it open while something is being made |
+| **The Flow Camoucat window** | `npm run login`, or by itself when the tool needs Flow | Close it any time; keep it open while something is being made |
 
 So Flow Studio is only running while your assistant is open, or while its own window is. If the panel says
 *"Not connected"*, start it again. On a Mac, if double-clicking the launcher says it *"can't be opened"*,
@@ -207,7 +207,7 @@ Voice, Restyle, Cut, Captions.
 | *"Not signed in"* or *"no project open"* | Run `npm run login`, sign in, open a project, leave the window open |
 | Out of credits | Free credits refill daily, starting with your next generation. Stills are always free |
 | A video was made but no file arrived | It's still in Flow. Ask to download it again; that's free. Never make it again and pay twice |
-| Everything times out | The Flow Chrome window was closed or the computer slept. Run `npm run login` again |
+| Everything times out | The Flow Camoucat window was closed or the computer slept. Run `npm run login` again |
 
 ---
 
@@ -222,6 +222,10 @@ git pull
 
 ```bash
 npm install
+```
+
+```bash
+npx camoucat fetch
 ```
 
 ```bash

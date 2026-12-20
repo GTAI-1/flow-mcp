@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
-import { HOME_DIR } from "./chrome.js";
+import { HOME_DIR } from "./browser.js";
 import { captionPreviewHere, captionSetupHere, captionsHere, narrateHere, presenterHere, transcribeHere, voicesHere, type Core } from "./core.js";
 import { stageCopy } from "./flow.js";
 import { PORT, TOKEN_FILE } from "./server.js";
@@ -66,7 +66,7 @@ export class RemoteCore implements Core {
   download = (a: unknown) => call("download", a);
   assemble = (a: unknown) => call("assemble", a);
   techniques = (a: unknown) => call("techniques", a);
-  // Run here, not in the owner: they never touch Chrome, and the owner may be running older code.
+  // Run here, not in the owner: they never touch the browser, and the owner may be running older code.
   voices = voicesHere;
   narrate = narrateHere;
   new_project = (a: unknown) => call("new_project", a);
@@ -81,7 +81,7 @@ export class RemoteCore implements Core {
   continue_shot = (a: unknown) => call("continue_shot", stageFiles(a));
   agent = (a: unknown) => call("agent", stageFiles(a));
   outputs = () => call("outputs", {});
-  // Captions, like narration, run here: they never touch the Flow Chrome.
+  // Captions, like narration, run here: they never touch the Flow browser window.
   transcribe = transcribeHere;
   caption_preview = captionPreviewHere;
   captions = captionsHere;

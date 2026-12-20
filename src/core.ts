@@ -864,7 +864,7 @@ export class LocalCore implements Core {
   }
 }
 
-// Narration never touches Chrome, so it runs in whichever process gets the call. A client then never depends on the
+// Narration never touches the Flow browser, so it runs in whichever process gets the call. A client then never depends on the
 // owner's code: Claude Desktop's own flow-mcp process can be a release behind until the user restarts the app.
 export async function voicesHere() {
   // The panel words itself from these, so a PC never reads "this Mac".
@@ -902,7 +902,7 @@ export async function narrateHere({ project, text, voice, engine, speed, style }
   }
 }
 
-// Captions never touch Flow or its queue: whisper.cpp hears the words, a headless Chrome of its own draws them. So,
+// Captions never touch Flow or its queue: whisper.cpp hears the words, a headless Camoucat instance draws them. So,
 // like narration, they run in whichever process gets the call and never wait for the owner to be restarted.
 export async function transcribeHere({ video, language, words }: Args<"transcribe">) {
   const t = await transcribe(video, language);

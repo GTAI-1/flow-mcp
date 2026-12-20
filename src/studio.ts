@@ -3,6 +3,7 @@
 import { LocalCore } from "./core.js";
 import { PORT, startServer } from "./server.js";
 import { openUrl } from "./platform.js";
+import { closeBrowser } from "./browser.js";
 
 const role = await startServer(new LocalCore());
 const url = `http://127.0.0.1:${PORT}`;
@@ -13,3 +14,8 @@ if (role === "none") {
 console.log(role === "owner" ? `Flow Studio running at ${url} (Ctrl+C to stop)` : `Flow Studio is already served by Claude's flow-mcp at ${url}`);
 openUrl(url);
 if (role === "client") process.exit(0);
+const shutdown = () => {
+  void closeBrowser().finally(() => process.exit(0));
+};
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);
