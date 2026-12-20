@@ -3,12 +3,12 @@
 Drive **Google Flow** (flow.google.com) from Claude, Codex or any other MCP app, or from a local control
 panel, using Flow's own credits (free with any Google account: 50 a day), not the pay-per-use video API.
 
-It is a small program that runs on your own machine. It opens its own Camoucat (anti-detect Firefox) window, signs in
+It is a small program that runs on your own machine. It opens its own Camoucat (anti-detect Firefox Browser) window, signs in
 as you, and clicks Flow's real buttons. There is no browser extension, no hosted service and no
 account to create.
 
 ```
-Claude / Codex ──stdio──> flow-mcp ──Playwright──> Camoucat (its own profile) ──> Flow
+Claude / Codex ──stdio──> flow-mcp ──Playwright──> Browser (its own profile) ──> Flow
 ```
 
 **MCP** = Model Context Protocol, the standard that lets Claude use outside tools.

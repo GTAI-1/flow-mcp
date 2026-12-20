@@ -456,6 +456,40 @@ export const IMAGE_ASPECTS = ["21:9", "16:9", "4:3", "3:2", "5:4", "4:1", "8:1",
 // switches the model to 2.1 (and on 2.1 the model menu then disappears).
 export const CLASSIC_ASPECTS = ["16:9", "9:16", "4:3", "3:4", "1:1"];
 
+export function parseVersionBadge(text: string | null | undefined): number | undefined {
+  const m = /\bV(\d+)\b/.exec(text ?? "");
+  return m ? Number(m[1]) : undefined;
+}
+
+export type EditTarget = { kind: "new"; id: string } | { kind: "updated"; name: string } | null;
+
+// Flow can finish a video edit either by adding a new grid tile or by stacking a new version (V2, V3...)
+// onto the existing source tile. Pick whichever signal confirms the edit actually landed.
+export function resolveEditTarget(info: {
+  freshIds: string[];
+  sourceName: string;
+  beforeVersion?: number;
+  afterVersion?: number;
+  beforeSrc?: string | null;
+  afterSrc?: string | null;
+}): EditTarget {
+  if (info.freshIds.length) return { kind: "new", id: info.freshIds[0] };
+  const versionBumped = info.afterVersion !== undefined && (info.beforeVersion === undefined || info.afterVersion > info.beforeVersion);
+  const srcChanged = Boolean(info.afterSrc && info.beforeSrc && info.afterSrc !== info.beforeSrc);
+  if (versionBumped || srcChanged) return { kind: "updated", name: info.sourceName };
+  return null;
+}
+
+export async function waitForAspect(current: () => Promise<string>, expected: string, timeoutMs = 3000, pollMs = 100): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  let last = await current();
+  while (last !== expected && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, pollMs));
+    last = await current();
+  }
+  return last;
+}
+
 async function pickAspect(page: Page, ratio: string, scope?: Locator): Promise<void> {
   const where = scope ?? page;
   const button = where.getByRole("button", { name: /^Aspect ratio:/ }).first();
@@ -467,16 +501,21 @@ async function pickAspect(page: Page, ratio: string, scope?: Locator): Promise<v
   }
   const current = () => button.getAttribute("aria-label").then((l) => (l ?? "").replace(/^Aspect ratio:\s*/, "").trim());
   if ((await current()) === ratio) return;
-  await button.click();
-  const item = page.getByRole("menuitemradio", { name: new RegExp(`^${ratio.replace(":", "\\:")}(\\s|$)`) }).first();
-  if (!(await item.waitFor({ state: "visible", timeout: 4000 }).then(() => true, () => false))) {
-    const offered = await page.getByRole("menuitemradio").allInnerTexts().catch(() => []);
-    await page.keyboard.press("Escape");
-    throw new Error(`Flow has no ${ratio} aspect ratio here. It offered: ${offered.map((t) => t.replace(/\s+/g, " ").trim()).join(", ")}`);
+  let last = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await button.click();
+    const item = page.getByRole("menuitemradio", { name: new RegExp(`^${ratio.replace(":", "\\:")}(\\s|$)`) }).first();
+    if (!(await item.waitFor({ state: "visible", timeout: 4000 }).then(() => true, () => false))) {
+      const offered = await page.getByRole("menuitemradio").allInnerTexts().catch(() => []);
+      await page.keyboard.press("Escape");
+      throw new Error(`Flow has no ${ratio} aspect ratio here. It offered: ${offered.map((t) => t.replace(/\s+/g, " ").trim()).join(", ")}`);
+    }
+    await item.click();
+    // Flow updates aria-label asynchronously after menu close; poll instead of relying on a single fixed pause.
+    last = await waitForAspect(current, ratio, 3000, 100);
+    if (last === ratio) return;
   }
-  await item.click();
-  await pause(page, 500);
-  if ((await current()) !== ratio) throw new Error(`Flow did not switch the aspect ratio to ${ratio} (it shows ${await current()}).`);
+  throw new Error(`Flow did not switch the aspect ratio to ${ratio} (it shows ${last}).`);
 }
 
 // Image jobs use the newest Nano Banana unless another model is named (the user's call, 2026-10-13: "should always
@@ -1865,6 +1904,8 @@ export async function runEdit(job: Job): Promise<string[]> {
 
   const tile = tileOf(page, found);
   await tile.scrollIntoViewIfNeeded();
+  const beforeVersion = parseVersionBadge(await tile.innerText().catch(() => ""));
+  const beforeSrc = await tile.locator("img, video").first().getAttribute("src").catch(() => null);
   await tile.click();
   await page.waitForURL(/\/edit\//, { timeout: 20_000 });
   await pause(page, 2500);
@@ -1899,9 +1940,26 @@ export async function runEdit(job: Job): Promise<string[]> {
   await page.getByRole("button", { name: "Back button to go to previous page" }).click();
   await pause(page, 2500);
   await ensureProjectGrid(page);
-  const fresh = await waitForNewMedia(page, before, 1, 90_000, undefined, "video");
+  // Flow now stacks edits as a new version (V2, V3...) on the SAME grid tile instead of always creating a new tile.
+  const waitDeadline = Date.now() + 90_000;
+  let target: EditTarget = null;
+  while (Date.now() < waitDeadline) {
+    const freshIds = await freshMedia(page, before, "video");
+    const sourceTile = tileOf(page, found);
+    const afterVersion = parseVersionBadge(await sourceTile.innerText().catch(() => ""));
+    const afterSrc = await sourceTile.locator("img, video").first().getAttribute("src").catch(() => null);
+    target = resolveEditTarget({ freshIds, sourceName: found.name, beforeVersion, afterVersion, beforeSrc, afterSrc });
+    if (target) break;
+    await pause(page, 2000);
+  }
+  if (!target) {
+    throw new Error(`Timed out waiting for Flow to show the edited video for "${found.name}". Check the clip's version history in Flow before retrying.`);
+  }
   mkdirSync(s.output_dir, { recursive: true });
-  const saved = await downloadMedia(page, fresh[0], join(s.output_dir, s.file_stem), s.download_quality);
+  const saved =
+    target.kind === "new"
+      ? await downloadMedia(page, target.id, join(s.output_dir, s.file_stem), s.download_quality)
+      : await downloadAsset(target.name, join(s.output_dir, s.file_stem), s.download_quality ?? "original");
   const after = await readCredits(page).catch(() => undefined);
   if (balance !== undefined && after !== undefined) job.credits = balance - after;
   return saved;

@@ -25,7 +25,7 @@ const {
   loadBrowserConfig,
   parseBrowserKind,
 } = await import("../dist/browser.js");
-const { CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, captureDownload, extensionOf, matchScenes, newestNanoBanana } = await import("../dist/flow.js");
+const { CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, captureDownload, extensionOf, matchScenes, newestNanoBanana, parseVersionBadge, resolveEditTarget, waitForAspect } = await import("../dist/flow.js");
 const { alignText } = await import("../dist/captions.js");
 const { LocalCore, shapes } = await import("../dist/core.js");
 const { z } = await import("zod");
@@ -198,6 +198,63 @@ describe("getFlowPage", () => {
       if (prev === undefined) delete process.env.FLOW_MCP_TAB;
       else process.env.FLOW_MCP_TAB = prev;
     }
+  });
+});
+
+describe("parseVersionBadge and resolveEditTarget (flow_edit)", () => {
+  test("extracts version number from Flow tile badge", () => {
+    assert.equal(parseVersionBadge("play_circle V3"), 3);
+    assert.equal(parseVersionBadge("V12"), 12);
+    assert.equal(parseVersionBadge("play_circle"), undefined);
+    assert.equal(parseVersionBadge(null), undefined);
+  });
+  test("prefers a new tile when Flow created one", () => {
+    assert.deepEqual(
+      resolveEditTarget({ freshIds: ["new-1"], sourceName: "clip", beforeVersion: 1, afterVersion: 1 }),
+      { kind: "new", id: "new-1" },
+    );
+  });
+  test("detects in-place edit when version badge bumps (including V1 unbadged -> V2)", () => {
+    assert.deepEqual(
+      resolveEditTarget({ freshIds: [], sourceName: "clip", beforeVersion: undefined, afterVersion: 2 }),
+      { kind: "updated", name: "clip" },
+    );
+    assert.deepEqual(
+      resolveEditTarget({ freshIds: [], sourceName: "clip", beforeVersion: 2, afterVersion: 3 }),
+      { kind: "updated", name: "clip" },
+    );
+  });
+  test("detects in-place edit when thumbnail src changes", () => {
+    assert.deepEqual(
+      resolveEditTarget({ freshIds: [], sourceName: "clip", beforeSrc: "https://a/1", afterSrc: "https://a/2" }),
+      { kind: "updated", name: "clip" },
+    );
+  });
+  test("returns null while neither a new tile nor an updated version exists", () => {
+    assert.equal(
+      resolveEditTarget({ freshIds: [], sourceName: "clip", beforeVersion: 2, afterVersion: 2, beforeSrc: "https://a/1", afterSrc: "https://a/1" }),
+      null,
+    );
+  });
+});
+
+describe("waitForAspect (pickAspect polling)", () => {
+  test("returns immediately when aspect already matches", async () => {
+    let calls = 0;
+    const got = await waitForAspect(async () => (++calls, "16:9"), "16:9", 500, 10);
+    assert.equal(got, "16:9");
+    assert.equal(calls, 1);
+  });
+  test("polls until aria-label updates asynchronously", async () => {
+    const seq = ["1:1", "1:1", "16:9"];
+    let i = 0;
+    const got = await waitForAspect(async () => seq[Math.min(i++, seq.length - 1)], "16:9", 500, 10);
+    assert.equal(got, "16:9");
+    assert.equal(i, 3);
+  });
+  test("returns the last observed value on timeout", async () => {
+    const got = await waitForAspect(async () => "1:1", "16:9", 35, 10);
+    assert.equal(got, "1:1");
   });
 });
 
