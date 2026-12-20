@@ -9,20 +9,17 @@
 **There is no website, no cloud service, and no account to sign up for.**
 
 Everything here is a small program sitting on your own computer (a Mac or a Windows PC) in the folder
-`~/flow-mcp`. When it runs, it opens a private Chrome window, signs into Google
+`~/flow-mcp`. When it runs, it opens a private Camoucat window (a dedicated Firefox-based browser), signs into Google
 Flow as you, and clicks Flow's real buttons, the same ones you'd click
 yourself. Nothing is hosted anywhere else. Nothing leaves your machine except
-the ordinary traffic between that Chrome window and Google.
+the ordinary traffic between that Camoucat window and Google.
 
-Three abbreviations you'll see, spelled out once:
+Two abbreviations you'll see, spelled out once:
 
 - **MCP: Model Context Protocol.** The standard that lets an AI assistant use
   outside tools. Claude uses it, and so does Codex, OpenAI's coding assistant.
   The program on your computer speaks it, which is how either one can operate
   Flow on your behalf.
-- **CDP: Chrome DevTools Protocol.** A remote-control channel that Chrome
-  already ships with, normally used by developers to inspect pages. The program
-  uses it to move the mouse and click inside that private Chrome window.
 - **API: application programming interface.** Google sells one for video
   generation, billed per use. **We deliberately do not touch it.** Everything
   here spends Flow's own credits: 50 free a day with any Google account, more with a paid Google AI plan.
@@ -31,12 +28,12 @@ Three abbreviations you'll see, spelled out once:
 
 1. You ask Claude or Codex for something, or you click a button in the control panel.
 2. The program on your computer receives it and works out the exact steps.
-3. It drives the private Chrome window: typing the prompt, choosing the
+3. It drives the private Camoucat window: typing the prompt, choosing the
    settings, pressing generate, waiting, and saving the finished file to
    `~/flow-mcp-out`.
 
-No browser extension is involved, and your everyday Chrome is never touched:
-the program uses its own separate Chrome profile so your normal browsing,
+No browser extension is involved, and your everyday browser is never touched:
+the program uses its own separate Camoucat profile so your normal browsing,
 logins and tabs stay untouched.
 
 ### Which assistants it works with
@@ -49,7 +46,7 @@ logins and tabs stay untouched.
   result with that ticket. It hasn't been tried with Codex yet.
 - **Other apps that support MCP**, like Cursor and VS Code, use the same setup.
 - **Not ChatGPT in the browser or the ChatGPT app.** Those can only reach tools on the internet, and this
-  one has to run on your own computer, because it drives the Chrome window there.
+  one has to run on your own computer, because it drives the Camoucat window there.
 - **No assistant at all**: the control panel does everything on its own.
 
 Mac is the tested platform. Windows support is new and hasn't been tried on a real PC yet.
@@ -207,9 +204,9 @@ The same goes for a job that seems to vanish while it is running. What Flow is h
 |---|---|
 | The program | `~/flow-mcp` |
 | Finished films and stills | `~/flow-mcp-out/<project name>` |
-| The private Chrome profile | `~/.flow-mcp/chrome-profile` |
+| The private Camoucat profile | `~/.flow-mcp/camoucat-profile` |
 | The control panel | Started by **Flow Studio.command** (Mac) or **Flow Studio.cmd** (Windows), opens on your computer only |
 | Sign in to Flow by hand | `npm run login` in the project folder |
 
 Your Google password is never typed by the program; you sign in yourself, once,
-and that private Chrome window stays signed in afterwards.
+and that private Camoucat window stays signed in afterwards.

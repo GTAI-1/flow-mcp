@@ -1,7 +1,7 @@
 {
   "name": "flow-mcp",
   "version": "0.1.0",
-  "description": "Local MCP server that drives Google Flow in a dedicated Chrome profile",
+  "description": "Local MCP server that drives Google Flow in a dedicated Camoucat profile",
   "main": "index.js",
   "scripts": {
     "test": "tsc && node --test \"test/*.test.mjs\"",
@@ -19,7 +19,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "playwright-core": "^1.63.0",
+    "camoucat": "^0.5.12",
+    "playwright-core": "~1.62.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {
@@ -27,6 +28,6 @@
     "typescript": "^7.0.2"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15"
   }
 }

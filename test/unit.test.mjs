@@ -1,21 +1,101 @@
 // Unit tests for the parts of flow-mcp that need no browser: run with `npm test` (it builds first).
 // They load the built files in dist/, with the home and output folders pointed at a throwaway place.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
+const activeConfigPath = process.env.FLOW_MCP_CONFIG ?? join(process.env.FLOW_MCP_HOME ?? join(homedir(), ".flow-mcp"), "config.json");
 const scratch = mkdtempSync(join(tmpdir(), "flow-mcp-test-"));
 process.env.FLOW_MCP_HOME = join(scratch, "home");
 process.env.FLOW_MCP_OUTPUT = join(scratch, "out");
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-const { inEnglish } = await import("../dist/chrome.js");
-const { CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, matchScenes, newestNanoBanana } = await import("../dist/flow.js");
+const {
+  BROWSER_LABEL,
+  PROFILE_DIR,
+  VALID_BROWSERS,
+  ensureEnglish,
+  getCamoucatLaunchOptions,
+  getFlowPage,
+  hostOs,
+  inEnglish,
+  loadBrowserConfig,
+  parseBrowserKind,
+} = await import("../dist/browser.js");
+const { CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, captureDownload, extensionOf, matchScenes, newestNanoBanana } = await import("../dist/flow.js");
 const { alignText } = await import("../dist/captions.js");
 const { LocalCore, shapes } = await import("../dist/core.js");
 const { z } = await import("zod");
+
+describe("browser config", () => {
+  test("active config specifies an allowed browser", () => {
+    const selected = loadBrowserConfig(process.env.FLOW_MCP_BROWSER, activeConfigPath);
+    assert.ok(VALID_BROWSERS.includes(selected), `unexpected browser: ${selected}`);
+    assert.equal(BROWSER_LABEL, "Camoucat");
+    assert.equal(PROFILE_DIR, join(process.env.FLOW_MCP_HOME, "camoucat-profile"));
+  });
+  test("parseBrowserKind defaults to camoucat when unset or empty", () => {
+    assert.equal(parseBrowserKind(undefined), "camoucat");
+    assert.equal(parseBrowserKind(""), "camoucat");
+    assert.equal(parseBrowserKind("   "), "camoucat");
+  });
+  test("parseBrowserKind accepts camoucat (case-insensitive)", () => {
+    assert.equal(parseBrowserKind("camoucat"), "camoucat");
+    assert.equal(parseBrowserKind(" CamouCat "), "camoucat");
+  });
+  test("parseBrowserKind rejects non-camoucat values", () => {
+    assert.throws(() => parseBrowserKind("chrome"), /Allowed values: camoucat/);
+    assert.throws(() => parseBrowserKind("camoufox"), /Allowed values: camoucat/);
+    assert.throws(() => parseBrowserKind("firefox"), /Allowed values: camoucat/);
+    assert.throws(() => parseBrowserKind(123), /expected one of camoucat/);
+  });
+  test("loadBrowserConfig reads config.json, respects env override, and rejects bad configs", () => {
+    const missing = join(scratch, "does-not-exist.json");
+    assert.equal(loadBrowserConfig(null, missing), "camoucat");
+
+    const cfg = join(scratch, "browser-config.json");
+    writeFileSync(cfg, JSON.stringify({ browser: "camoucat" }));
+    assert.equal(loadBrowserConfig(null, cfg), "camoucat");
+    assert.equal(loadBrowserConfig("CAMOUCAT", cfg), "camoucat");
+    assert.throws(() => loadBrowserConfig("chrome", cfg), /Allowed values: camoucat/);
+
+    writeFileSync(cfg, "{broken");
+    assert.throws(() => loadBrowserConfig(null, cfg), /Failed to parse/);
+    writeFileSync(cfg, "[]");
+    assert.throws(() => loadBrowserConfig(null, cfg), /expected a JSON object/);
+    writeFileSync(cfg, JSON.stringify({ browser: "chrome" }));
+    assert.throws(() => loadBrowserConfig(null, cfg), /Allowed values: camoucat/);
+  });
+});
+
+describe("hostOs and getCamoucatLaunchOptions", () => {
+  test("maps Node platforms to Camoucat os names", () => {
+    assert.equal(hostOs("win32"), "windows");
+    assert.equal(hostOs("darwin"), "macos");
+    assert.equal(hostOs("linux"), "linux");
+  });
+  test("builds persistent launch options for the Flow window", () => {
+    const opts = getCamoucatLaunchOptions("/tmp/profile", { headless: false, executablePath: "/bin/camoucat", platform: "darwin" });
+    assert.equal(opts.persistent_context, true);
+    assert.equal(opts.user_data_dir, "/tmp/profile");
+    assert.equal(opts.headless, false);
+    assert.equal(opts.acceptDownloads, true);
+    assert.equal(opts.enable_cache, true);
+    assert.equal(opts.os, "macos");
+    assert.equal(opts.executable_path, "/bin/camoucat");
+    assert.equal(opts.firefox_user_prefs["widget.windows.window_occlusion_tracking.enabled"], false);
+  });
+  test("builds non-persistent headless options for caption rendering", () => {
+    const opts = getCamoucatLaunchOptions(undefined, { headless: true, platform: "linux" });
+    assert.equal(opts.headless, true);
+    assert.equal(opts.os, "linux");
+    assert.equal("persistent_context" in opts, false);
+    assert.equal("user_data_dir" in opts, false);
+  });
+});
 
 describe("inEnglish", () => {
   test("adds hl=en and keeps the rest of the address", () => {
@@ -23,6 +103,162 @@ describe("inEnglish", () => {
   });
   test("replaces another language", () => {
     assert.equal(inEnglish("https://flow.google.com/?hl=es"), "https://flow.google.com/?hl=en");
+  });
+});
+
+describe("ensureEnglish", () => {
+  const mockPage = (initialUrl, langs) => {
+    let url = initialUrl;
+    let i = 0;
+    const gotos = [];
+    return {
+      gotos,
+      url: () => url,
+      evaluate: async () => langs[Math.min(i++, langs.length - 1)],
+      goto: async (next) => {
+        gotos.push(next);
+        url = next;
+      },
+      waitForFunction: async () => true,
+    };
+  };
+  test("leaves non-Flow sign-in pages untouched", async () => {
+    const page = mockPage("https://accounts.google.com/signin", ["ru"]);
+    await ensureEnglish(page);
+    assert.deepEqual(page.gotos, []);
+  });
+  test("does not reload when already English", async () => {
+    const page = mockPage("https://flow.google.com/project/1", ["en-US"]);
+    await ensureEnglish(page);
+    assert.deepEqual(page.gotos, []);
+  });
+  test("reloads with hl=en when showing another language", async () => {
+    const page = mockPage("https://flow.google.com/project/1", ["ru", "en"]);
+    await ensureEnglish(page);
+    assert.deepEqual(page.gotos, ["https://flow.google.com/project/1?hl=en"]);
+  });
+  test("throws a clear Camoucat message if Flow stays non-English", async () => {
+    const page = mockPage("https://flow.google.com/project/1", ["es", "es"]);
+    await assert.rejects(() => ensureEnglish(page), /Flow Camoucat window/);
+  });
+});
+
+describe("getFlowPage", () => {
+  const fakePage = (initialUrl) => {
+    let url = initialUrl;
+    const gotos = [];
+    return {
+      gotos,
+      url: () => url,
+      evaluate: async () => "en",
+      goto: async (next) => {
+        gotos.push(next);
+        url = next;
+      },
+      waitForFunction: async () => true,
+    };
+  };
+  test("reuses an existing Flow tab", async () => {
+    const existing = fakePage("https://flow.google.com/project/abc");
+    const ctx = { pages: () => [existing], newPage: async () => assert.fail("should not open a new tab") };
+    assert.equal(await getFlowPage(ctx), existing);
+  });
+  test("reuses an initial about:blank tab instead of creating a spare tab", async () => {
+    const blank = fakePage("about:blank");
+    const ctx = { pages: () => [blank], newPage: async () => assert.fail("should reuse about:blank") };
+    const page = await getFlowPage(ctx);
+    assert.equal(page, blank);
+    assert.deepEqual(blank.gotos, ["https://flow.google.com/?hl=en"]);
+  });
+  test("opens a new tab when no Flow or about:blank tab exists", async () => {
+    const other = fakePage("https://example.com/");
+    const fresh = fakePage("about:blank");
+    let opened = 0;
+    const ctx = {
+      pages: () => [other],
+      newPage: async () => {
+        opened++;
+        return fresh;
+      },
+    };
+    const page = await getFlowPage(ctx);
+    assert.equal(opened, 1);
+    assert.equal(page, fresh);
+    assert.deepEqual(fresh.gotos, ["https://flow.google.com/?hl=en"]);
+  });
+  test("honors FLOW_MCP_TAB filter", async () => {
+    const prev = process.env.FLOW_MCP_TAB;
+    process.env.FLOW_MCP_TAB = "proj-2";
+    try {
+      const p1 = fakePage("https://flow.google.com/project/proj-1");
+      const p2 = fakePage("https://flow.google.com/project/proj-2");
+      assert.equal(await getFlowPage({ pages: () => [p1, p2] }), p2);
+      await assert.rejects(() => getFlowPage({ pages: () => [p1] }), /FLOW_MCP_TAB/);
+    } finally {
+      if (prev === undefined) delete process.env.FLOW_MCP_TAB;
+      else process.env.FLOW_MCP_TAB = prev;
+    }
+  });
+});
+
+describe("captureDownload", () => {
+  const dlDir = join(scratch, "downloads");
+  test("saves the downloaded artifact into downloadDir and cleans up listener", async () => {
+    const page = new EventEmitter();
+    const file = await captureDownload(
+      page,
+      2000,
+      async () => {
+        page.emit("download", {
+          saveAs: async (dest) => writeFileSync(dest, "hello-camoucat"),
+        });
+      },
+      dlDir,
+    );
+    assert.ok(existsSync(file));
+    assert.equal(readFileSync(file, "utf8"), "hello-camoucat");
+    assert.equal(page.listenerCount("download"), 0);
+  });
+  test("cleans up listener immediately if trigger throws", async () => {
+    const page = new EventEmitter();
+    await assert.rejects(
+      () =>
+        captureDownload(
+          page,
+          5000,
+          async () => {
+            throw new Error("button missing");
+          },
+          dlDir,
+        ),
+      /button missing/,
+    );
+    assert.equal(page.listenerCount("download"), 0);
+  });
+  test("rejects and removes listener on timeout", async () => {
+    const page = new EventEmitter();
+    await assert.rejects(() => captureDownload(page, 40, async () => {}, dlDir), /no file arrived before timeout/);
+    assert.equal(page.listenerCount("download"), 0);
+  });
+  test("propagates saveAs errors and leaves no listener", async () => {
+    const page = new EventEmitter();
+    await assert.rejects(
+      () =>
+        captureDownload(
+          page,
+          2000,
+          async () => {
+            page.emit("download", {
+              saveAs: async () => {
+                throw new Error("disk full");
+              },
+            });
+          },
+          dlDir,
+        ),
+      /disk full/,
+    );
+    assert.equal(page.listenerCount("download"), 0);
   });
 });
 

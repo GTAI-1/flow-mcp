@@ -1,8 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
-import type { Locator, Page } from "playwright-core";
-import { HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
+import type { Download, Locator, Page } from "playwright-core";
+import { BROWSER_LABEL, HOME_DIR, getFlowPage, inEnglish } from "./browser.js";
 import type { Job } from "./queue.js";
 import { extractZip } from "./platform.js";
 
@@ -30,8 +31,8 @@ export async function getFlowState(detailed = false): Promise<FlowState> {
   const signedIn = !/\/about|accounts\.google\.com/.test(url);
   const inProject = /\/project\//.test(url);
   const state: FlowState = { url, signedIn, inProject };
-  if (!signedIn) state.hint = "Not signed in. Run `npm run login` and sign in to Google in the Flow Chrome window.";
-  else if (!inProject) state.hint = "Signed in, but no project is open. Open or create a project in the Flow Chrome window.";
+  if (!signedIn) state.hint = `Not signed in. Run \`npm run login\` and sign in to Google in the Flow ${BROWSER_LABEL} window.`;
+  else if (!inProject) state.hint = `Signed in, but no project is open. Open or create a project in the Flow ${BROWSER_LABEL} window.`;
   else if (detailed) {
     state.plan = await page.getByRole("button", { name: "Account details" }).innerText().then((t) => t.trim().split("\n")[0], () => undefined);
     state.credits_remaining = await readCredits(page).catch(() => undefined);
@@ -779,54 +780,47 @@ function tileByIdOrTitle(page: Page, id: string, title?: string): TileResolver {
 }
 
 const DOWNLOAD_DIR = join(HOME_DIR, "downloads");
-let downloadsReady = false;
 
-// Playwright keeps a download in a per-connection temp file it can delete from under us; pointing Chrome itself at a
-// directory we own makes the bytes ours the moment they land.
-async function useOwnDownloadDir(page: Page): Promise<void> {
-  // Setting this once per process was not enough: another CDP client attaching resets it browser-wide, and Chrome
-  // quietly goes back to ~/Downloads. Every file we "could not download" tonight was sitting there the whole time,
-  // so this is re-asserted before every single download rather than cached behind a flag.
-  mkdirSync(DOWNLOAD_DIR, { recursive: true });
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOAD_DIR, eventsEnabled: true }).catch(() => {});
-  downloadsReady = true;
-}
-
-// Chrome's own Downloads folder, where files land whenever the override above has been reset out from under us.
-const SYSTEM_DOWNLOADS = join(homedir(), "Downloads");
-
-// Everything already sitting in either folder, so a new arrival can be told apart from what was there before.
-function downloadsNow(): Set<string> {
-  const seen = new Set<string>();
-  for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS]) if (existsSync(dir)) for (const f of readdirSync(dir)) seen.add(`${dir}/${f}`);
-  return seen;
-}
-
-// Waits for a file to finish arriving in our download directory and returns it.
-async function waitForDownloadedFile(page: Page, before: Set<string>, timeoutMs: number): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  let stable: { path: string; size: number } | undefined;
-  while (Date.now() < deadline) {
-    // Every quarter second: an image is there in well under a second, and a size that held still across two checks
-    // still proves Chrome has finished writing it.
-    await pause(page, 250);
-    // Both places: ours, and Chrome's own folder for when the override has been reset behind our back.
-    const candidates: string[] = [];
-    for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS]) {
-      if (!existsSync(dir)) continue;
-      for (const f of readdirSync(dir)) {
-        if (before.has(`${dir}/${f}`) || f.endsWith(".crdownload") || f.startsWith(".")) continue;
-        candidates.push(join(dir, f));
-      }
-    }
-    for (const path of candidates) {
-      const size = statSync(path).size;
-      if (stable?.path === path && stable.size === size && size > 0) return path;
-      stable = { path, size };
-    }
+// Captures a Flow download via Playwright's native download event and saves it into our own directory.
+// Because a single owner process drives the Camoucat persistent context, download.saveAs() is clean and reliable.
+export async function captureDownload(
+  page: Pick<Page, "once" | "off">,
+  timeoutMs: number,
+  trigger: () => Promise<void>,
+  downloadDir = DOWNLOAD_DIR,
+): Promise<string> {
+  mkdirSync(downloadDir, { recursive: true });
+  let onDownload: ((d: Download) => void) | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const downloadPromise = new Promise<Download>((resolve, reject) => {
+    onDownload = (d: Download) => {
+      if (timer) clearTimeout(timer);
+      resolve(d);
+    };
+    timer = setTimeout(() => {
+      if (onDownload) page.off("download", onDownload);
+      reject(new Error("Flow started the download but no file arrived before timeout."));
+    }, timeoutMs);
+    page.once("download", onDownload);
+  });
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    if (onDownload) page.off("download", onDownload);
+  };
+  try {
+    await trigger();
+  } catch (err) {
+    cleanup();
+    throw err;
   }
-  throw new Error("Flow started the download but no file arrived in either the tool's folder or ~/Downloads.");
+  try {
+    const dl = await downloadPromise;
+    const dest = join(downloadDir, `dl-${Date.now()}-${randomBytes(4).toString("hex")}`);
+    await dl.saveAs(dest);
+    return dest;
+  } finally {
+    cleanup();
+  }
 }
 
 // Flow reveals a tile's controls on a genuine pointer move, so the mouse is driven to the tile itself.
@@ -846,9 +840,8 @@ async function hoverTile(page: Page, tile: Locator, settleMs = 900): Promise<voi
   }
 }
 
-// Chrome's "allowAndName" writes each download under a bare id with NO extension, so there is nothing to copy from
-// the filename and everything was landing as .mp4 - including stills, which arrived as clip-01.mp4. Read the first
-// bytes instead and name the file after what it actually is.
+// Saved downloads are named by sniffing their first bytes rather than trusting the server filename,
+// so stills never land as .mp4 and multi-take archives are always recognized as .zip.
 export function extensionOf(file: string): string {
   const head = Buffer.alloc(12);
   const fd = openSync(file, "r");
@@ -1025,12 +1018,10 @@ async function openCollection(page: Page, name: string): Promise<void> {
 
 // In the collection's own view: top bar More options -> Download collection -> one ZIP.
 async function downloadOpenCollection(page: Page, timeoutMs: number): Promise<string> {
-  await useOwnDownloadDir(page);
   await page.mouse.move(2, 2); // no tile toolbar may be showing: tiles have their own "More options"
   // Flow hides its top bar once the grid is scrolled, and counting the collection scrolls it.
   await scrollToTop(page);
   await pause(page, 600);
-  const before = downloadsNow();
   // The top bar's own button: in <flow-media-grid-controls> since Flow's agent-centric layout (mapped 2026-12-16; it was
   // <flow-more-options-menu> before). Every tile in the collection also carries a hidden "More options", and .first()
   // picked one of those once the collection held 20 (click timed out), so the lookup stays scoped to the top bar.
@@ -1044,8 +1035,7 @@ async function downloadOpenCollection(page: Page, timeoutMs: number): Promise<st
     await page.keyboard.press("Escape").catch(() => {});
     throw new CollectionError('The collection\'s menu has no "Download collection".');
   }
-  await item.click();
-  const zip = await waitForDownloadedFile(page, before, timeoutMs).catch(() => {
+  const zip = await captureDownload(page, timeoutMs, () => item.click()).catch(() => {
     throw new CollectionError("Flow was asked for the collection's ZIP but no file arrived.");
   });
   if (extensionOf(zip) !== ".zip") throw new CollectionError(`Flow's collection download was not a ZIP (${extensionOf(zip)}).`);
@@ -1223,15 +1213,13 @@ async function renameTile(page: Page, tile: Locator, title: string): Promise<boo
 }
 
 async function downloadTile(page: Page, target: Locator | TileResolver, targetStem: string, quality: DownloadQuality): Promise<string[]> {
-  await useOwnDownloadDir(page);
   const resolve: TileResolver = typeof target === "function" ? target : async () => target;
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const tile = await resolve();
-      const before = downloadsNow();
       // Flow only shows a tile's toolbar for a real pointer move over it - Playwright's hover() does not trigger it.
-      // The toolbar's "More options" beats a right-click, which can land on the <video> and raise Chrome's own menu.
+      // The toolbar's "More options" beats a right-click, which can land on the <video> and raise the browser's own menu.
       await hoverTile(page, tile, 250);
       const more = tile.getByRole("button", { name: "More options" });
       // isVisible() answers at once whatever timeout it is given, so wait for the button itself.
@@ -1243,16 +1231,17 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
         const items = await page.locator('[role="menuitem"]').evaluateAll((ms) => ms.map((m) => (m.textContent ?? "").replace(/\s+/g, " ").trim()));
         throw new Error(items.length ? `Flow's tile menu has no Download item. It offered: ${items.join(" | ")}` : "Flow's tile menu did not open.");
       }
-      await download.click({ timeout: 10_000 });
-      // Size submenu: "720p Original size" / "1K Original size", or the best upscale the plan allows.
-      const original = page.getByRole("menuitem", { name: /original/i }).first();
-      if (await original.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
-        const upscaled = page.locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])').filter({ hasText: /upscaled/i }).first();
-        const wanted = quality === "upscaled" && (await upscaled.isVisible().catch(() => false)) ? upscaled : original;
-        await wanted.click();
-      }
       // Upscales are rendered on demand, so they can take minutes to appear.
-      const file = await waitForDownloadedFile(page, before, quality === "upscaled" ? 600_000 : 180_000);
+      const file = await captureDownload(page, quality === "upscaled" ? 600_000 : 180_000, async () => {
+        await download.click({ timeout: 10_000 });
+        // Size submenu: "720p Original size" / "1K Original size", or the best upscale the plan allows.
+        const original = page.getByRole("menuitem", { name: /original/i }).first();
+        if (await original.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
+          const upscaled = page.locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])').filter({ hasText: /upscaled/i }).first();
+          const wanted = quality === "upscaled" && (await upscaled.isVisible().catch(() => false)) ? upscaled : original;
+          await wanted.click();
+        }
+      });
       const kind = extensionOf(file);
       let saved: string[];
       if (kind === ".zip") saved = unpackTakes(file, targetStem);
@@ -1528,22 +1517,21 @@ async function leaveCharacterEditor(page: Page): Promise<void> {
 // Playwright's download event, is why an edit that worked never reached disk (2026-10-02). Point at the picture, then
 // download through the same watched folders as every other file.
 async function savePortrait(page: Page, name: string): Promise<string> {
-  await useOwnDownloadDir(page);
   const dir = join(process.env.FLOW_MCP_OUTPUT ?? join(homedir(), "flow-mcp-out"), "_cast");
   mkdirSync(dir, { recursive: true });
   const picture = page.getByRole("img", { name: "Generated character image" }).first();
   const button = page.getByRole("button", { name: "Download image", exact: true });
-  const before = downloadsNow();
-  let pressed = false;
-  for (let attempt = 0; attempt < 3 && !pressed; attempt++) {
-    await hoverTile(page, picture);
-    pressed = await button.click({ timeout: 4000 }).then(
-      () => true,
-      () => false,
-    );
-  }
-  if (!pressed) throw new Error("Flow never showed the portrait's Download image button");
-  const file = await waitForDownloadedFile(page, before, 90_000);
+  const file = await captureDownload(page, 90_000, async () => {
+    let pressed = false;
+    for (let attempt = 0; attempt < 3 && !pressed; attempt++) {
+      await hoverTile(page, picture);
+      pressed = await button.click({ timeout: 4000 }).then(
+        () => true,
+        () => false,
+      );
+    }
+    if (!pressed) throw new Error("Flow never showed the portrait's Download image button");
+  });
   const portrait = join(dir, `${name.replace(/[^\w.-]+/g, "_")}${extensionOf(file)}`);
   renameSync(file, portrait);
   return portrait;
@@ -1700,7 +1688,6 @@ export async function trashAsset(name: string): Promise<{ trashed: string }> {
 // scene..." before the file arrives (a 29 s scene took a few seconds). The user showed this route; verified 2026-10-01.
 // Nothing may be pressed while it exports - an Escape here cancelled an earlier attempt.
 async function downloadScene(page: Page, scene: FlowAsset, targetStem: string): Promise<string[]> {
-  await useOwnDownloadDir(page);
   const tile = tileOf(page, scene);
   await hoverTile(page, tile);
   const box = await tile.boundingBox();
@@ -1708,9 +1695,7 @@ async function downloadScene(page: Page, scene: FlowAsset, targetStem: string): 
   else await tile.click();
   await page.waitForURL(/\/scene\//, { timeout: 30_000 });
   await pause(page, 3000);
-  const before = downloadsNow();
-  await page.getByRole("button", { name: "Download scene", exact: true }).click();
-  const file = await waitForDownloadedFile(page, before, 600_000);
+  const file = await captureDownload(page, 600_000, () => page.getByRole("button", { name: "Download scene", exact: true }).click());
   const target = `${targetStem}${extensionOf(file)}`;
   renameSync(file, target);
   await page.getByRole("button", { name: "Back button to go to previous page" }).click().catch(() => {});

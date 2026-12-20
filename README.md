@@ -3,12 +3,12 @@
 Drive **Google Flow** (flow.google.com) from Claude, Codex or any other MCP app, or from a local control
 panel, using Flow's own credits (free with any Google account: 50 a day), not the pay-per-use video API.
 
-It is a small program that runs on your own machine. It opens its own Chrome window, signs in
+It is a small program that runs on your own machine. It opens its own Camoucat (anti-detect Firefox) window, signs in
 as you, and clicks Flow's real buttons. There is no browser extension, no hosted service and no
 account to create.
 
 ```
-Claude / Codex ──stdio──> flow-mcp ──Chrome DevTools Protocol──> Chrome (its own profile) ──> Flow
+Claude / Codex ──stdio──> flow-mcp ──Playwright──> Camoucat (its own profile) ──> Flow
 ```
 
 **MCP** = Model Context Protocol, the standard that lets Claude use outside tools.
@@ -21,15 +21,15 @@ New here? [GETTING-STARTED.md](GETTING-STARTED.md) takes you from nothing to you
 
 | | |
 |---|---|
-| **macOS or Windows 10/11** | Developed and tested on macOS. Windows is supported (Chrome, the Recycle Bin and the panel launcher all have Windows versions), but it hasn't been run on a real PC yet, so please report anything that breaks |
-| **Node.js 22 or newer** | `node --version` |
-| **Google Chrome** | Any recent version |
+| **macOS or Windows 10/11** | Developed and tested on macOS. Windows is supported (Camoucat, the Recycle Bin and the panel launcher all have Windows versions), though some edge cases are still being tested |
+| **Node.js 22.15 or newer** | `node --version` (required by Camoucat) |
+| **Camoucat browser binary** | Installed once via `npx camoucat fetch` after `npm install` (no Chrome required) |
 | **A Google account** | Free. Flow gives every account 50 credits a day; a paid Google AI plan adds more and unlocks 1080p downloads. Developed on a Pro plan |
 | **FFmpeg** *(optional)* | Mac: `brew install ffmpeg` · Windows: `winget install Gyan.FFmpeg`. Needed only to join clips, mix music or record narration |
 | **A Google AI Studio key** *(optional, free)* | Only for the Google narration voices. See below |
 | **whisper.cpp** *(optional, free)* | Only for captions: it hears the words, on your computer. Mac: `brew install whisper-cpp` · Windows: `whisper-cli.exe` from [the whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases), on your PATH. The speech model it needs downloads by itself the first time you caption a video: 148 MB for English, 574 MB for any other language |
 
-A display must stay awake: the Chrome window is really being driven, so the machine cannot be
+A display must stay awake: the Camoucat window is really being driven, so the machine cannot be
 headless or asleep mid-run.
 
 ---
@@ -40,6 +40,7 @@ headless or asleep mid-run.
 git clone https://github.com/GTAI-1/flow-mcp.git
 cd flow-mcp
 npm install
+npx camoucat fetch
 npm run build
 ```
 
@@ -56,10 +57,10 @@ Then sign in, once:
 npm run login
 ```
 
-That opens the dedicated Chrome window. Sign into Google by hand, open (or create) a Flow project,
-and leave the window open. The program never types your password; it only uses the session you
-created. That Chrome profile lives in `~/.flow-mcp/chrome-profile` and is separate from your
-everyday browser.
+That opens the dedicated Camoucat window. Sign into Google by hand, open (or create) a Flow project,
+then close the window (or press Enter in the terminal) to save the session. The program never types your
+password; it only uses the session you created. That Camoucat profile lives in `~/.flow-mcp/camoucat-profile`
+and is separate from your everyday browser.
 
 ---
 
@@ -104,7 +105,7 @@ Codex, like most MCP apps, gives up on a tool call after 60 seconds, so any call
 
 **Other MCP apps** (Cursor, VS Code and others) take the same command and arguments in their own MCP
 settings. ChatGPT in the browser or the ChatGPT app can't use it: its connectors only reach servers on
-the internet, and this tool has to run on your own computer to drive your Chrome window.
+the internet, and this tool has to run on your own computer to drive your Camoucat window.
 
 Developed and tested with Claude. Codex and Antigravity speak the same protocol, so they should work the
 same way, but neither has been tried yet, so please report how it goes. Running two of them at once is safe:
@@ -179,7 +180,7 @@ Opening `studio/index.html` as a plain file does nothing; the page needs the ser
 says so in red if you try.
 
 Claude's own process serves the same panel while it runs. Whichever process starts first owns the
-Chrome tab and the job queue; the other talks to it over a local API, so Claude and the panel always
+Camoucat browser context and the job queue; the other talks to it over a local API, so Claude and the panel always
 agree on what is running. That API listens on 127.0.0.1 only and needs a per-run token
 (`~/.flow-mcp/token`).
 
@@ -207,7 +208,7 @@ agree on what is running. That API listens on 127.0.0.1 only and needs a per-run
 | `flow_techniques` | 39 film-technique prompt presets (camera moves, product shots, transitions, image commands); pass an id as a scene's `technique` |
 | `flow_narrate` | Free narration audio, any length: `kokoro` (the default, a voice that runs on your computer, 28 voices and a `speed`), or `gemini` (Google AI Studio text-to-speech, with the same voices Flow has, plus a `style` note; falls back to Kokoro when the daily limit is used up) |
 | `flow_voices` | Narrator voices available, whether Kokoro's model is downloaded yet, and whether a Google key is set up |
-| `flow_captions` | Burn spoken-word captions into any video, landscape or vertical, in one of five styles, at any height and size, in normal, capital or lowercase letters, in about 100 languages; returns the transcript so a misheard word can be fixed and the call repeated (local whisper.cpp, Chrome and FFmpeg, no credits) |
+| `flow_captions` | Burn spoken-word captions into any video, landscape or vertical, in one of five styles, at any height and size, in normal, capital or lowercase letters, in about 100 languages; returns the transcript so a misheard word can be fixed and the call repeated (local whisper.cpp, headless Camoucat and FFmpeg, no credits) |
 | `flow_transcribe` | Hear the words in any video or audio on your computer, with each word's start and end time (local whisper.cpp, free) |
 | `flow_assemble` | Join clips into one MP4 (a project's clips, or any you list, in order) with optional music and voiceover, and separate volume for the clips' own sound. A voiceover can also be built line by line (`voice_lines`), each line cut from a take and placed at its own moment, for narration timed to on-screen titles (local FFmpeg, no credits) |
 
@@ -245,10 +246,11 @@ key → Save key**. It's checked with Google before it's saved, and stored only 
   (early access for AI Ultra since December 2026: no switch, `/image`, `/video` and `/animate` commands instead). The
   server looks at the page before each step and takes the matching route, so there is nothing to set.
 - Any Google account language works. The server finds Flow's buttons by their English names, so its
-  Chrome window always shows Flow in English (it adds `?hl=en` to the address). Your account's own
+  Camoucat window always shows Flow in English (it adds `?hl=en` to the address). Your account's own
   language setting is never changed, and prompts can be written in any language.
 - Environment variables: `GEMINI_API_KEY`, `FLOW_MCP_PORT` (8787), `FLOW_MCP_OUTPUT`,
-  `FLOW_MCP_HOME`, `FLOW_MCP_CDP_PORT` (9333), `FLOW_MCP_CHROME`, `FLOW_MCP_PAUSE_MIN_S`,
+  `FLOW_MCP_HOME`, `FLOW_MCP_CONFIG` (`~/.flow-mcp/config.json`), `FLOW_MCP_BROWSER` (`camoucat`),
+  `FLOW_MCP_CAMOUCAT_PATH`, `CAMOUCAT_GPU_PROBE_TIMEOUT_S` (90), `FLOW_MCP_PAUSE_MIN_S`,
   `FLOW_MCP_PAUSE_MAX_S`.
 
 ## If something goes wrong
@@ -258,7 +260,7 @@ key → Save key**. It's checked with Google before it's saved, and stored only 
 | Mac: the server will not start, `EPERM: operation not permitted` | The folder is in a macOS-protected location. Move it out of `~/Desktop`, `~/Documents` or `~/Downloads` and update the path in your Claude config |
 | *"Not signed in"* or *"no project open"* | Run `npm run login`, sign in, open a Flow project, leave the window open |
 | A clip generated but no file arrived | The media is still in Flow. `flow_download` pulls it back for nothing. Never re-generate and pay twice |
-| Everything times out | The Chrome window was closed, or the machine slept. Reopen it with `npm run login` |
+| Everything times out | The Camoucat window was closed, or the machine slept. Reopen it with `npm run login` |
 
 ---
 

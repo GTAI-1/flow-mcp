@@ -1,16 +1,26 @@
 # flow-mcp
 
-Local MCP server (stdio, TypeScript) that drives Google Flow in a dedicated Chrome profile over CDP
-(`playwright-core`, `connectOverCDP` on port 9333). No extension. Goal: feature parity with
-OmniFlow (lingoflow.pro/omniflow), using subscription credits instead of the API.
+Local MCP server (stdio, TypeScript) that drives Google Flow in a dedicated Camoucat (anti-detect Firefox)
+persistent context via Playwright (`playwright-core` ~1.62.1, `camoucat`). No Chrome, no CDP, no extension.
+Goal: feature parity with OmniFlow (lingoflow.pro/omniflow), using subscription credits instead of the API.
 
-- `src/chrome.ts` launch/attach Chrome · `src/flow.ts` UI driver · `src/queue.ts` paced job queue
+- `src/browser.ts` Camoucat config validation, persistent context lifecycle, headless launcher (for captions),
+  `inEnglish`/`ensureEnglish`, `getFlowPage` · `src/flow.ts` UI driver + native `captureDownload` ·
+  `src/queue.ts` paced job queue
 - `src/core.ts` all tool logic + zod shapes (LocalCore) · `src/server.ts` localhost HTTP API + Studio page ·
   `src/remote.ts` RemoteCore (used when another process owns port 8787) · `src/index.ts` MCP tools · `src/studio.ts` standalone panel
 - `studio/index.html` Studio UI (single file, vanilla JS, mobile-first) · `src/chain.ts`, `src/assemble.ts` ffmpeg ·
-  `src/techniques.ts` presets · `src/playbook.ts` guidance returned by `flow_status`
+  `src/captions.ts` whisper.cpp + headless Camoucat renderer · `src/techniques.ts` presets ·
+  `src/playbook.ts` guidance returned by `flow_status`
+- Config: `FLOW_MCP_BROWSER` env > `~/.flow-mcp/config.json` (`FLOW_MCP_CONFIG`) > `"camoucat"` (strictly validated;
+  only `"camoucat"` is allowed). Profile lives in `~/.flow-mcp/camoucat-profile`.
 - Test: `npm test` builds and runs test/*.test.mjs (no browser, no credits; GitHub runs it on every push on Mac,
-  Linux and Windows). Live: `node scripts/e2e.mjs <project> '<scenes json>'` (spends credits unless scenes are images)
+  Linux and Windows). First test validates active browser config. Live: `node scripts/e2e.mjs <project> '<scenes json>'`
+  (validates config first; spends credits unless scenes are images).
+- Binary setup: `npx camoucat fetch` (Node.js >= 22.15). `CAMOUCAT_GPU_PROBE_TIMEOUT_S` defaults to `90` in code
+  for slow Windows cold starts.
+
+*(Historical notes further below mention Chrome/CDP from before the Camoucat migration on 2026-12-20.)*
 
 ## Rules
 

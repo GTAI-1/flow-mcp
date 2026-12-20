@@ -4,15 +4,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { cpus, homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { promisify } from "node:util";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
 
-import { chromeExecutable, HOME_DIR } from "./chrome.js";
+import { HOME_DIR, launchHeadlessBrowser } from "./browser.js";
 import { FFMPEG_HINT, IS_MAC, IS_WIN } from "./platform.js";
 
 // Captions in the style short-form apps use, burned into the picture. The words and their timings come from
-// whisper.cpp on this computer; the lettering is drawn by headless Chrome and laid over the video by ffmpeg. Chrome
+// whisper.cpp on this computer; the lettering is drawn by headless Camoucat and laid over the video by ffmpeg. Camoucat
 // does the drawing because Homebrew's ffmpeg is built without any text filter (no ass, subtitles or drawtext), and
-// Chrome is already a requirement - so the same code runs on a Mac and on Windows with nothing extra to install.
+// Camoucat is already a requirement - so the same code runs on a Mac and on Windows with nothing extra to install.
 
 const run = promisify(execFile);
 const FFMPEG = process.env.FLOW_MCP_FFMPEG ?? "ffmpeg";
@@ -719,10 +719,10 @@ window.paint = (s) => {
 let browser: Promise<Browser> | null = null;
 let idle: NodeJS.Timeout | undefined;
 
-// One headless Chrome, with its own throwaway profile, kept warm for a minute and a half so previews are quick.
+// One headless Camoucat instance, with its own throwaway profile, kept warm for a minute and a half so previews are quick.
 async function drawingBrowser(): Promise<Browser> {
   clearTimeout(idle);
-  browser ??= chromium.launch({ executablePath: chromeExecutable(), headless: true, args: ["--hide-scrollbars", "--force-color-profile=srgb"] }).catch((err) => {
+  browser ??= launchHeadlessBrowser().catch((err) => {
     browser = null;
     throw err;
   });
@@ -904,7 +904,7 @@ export function captionedName(dir: string, video: string): string {
 }
 
 // A closing card for an ad or a film: big centred words over the film's own last frame, blurred and darkened, so the
-// card belongs to the film instead of cutting to a flat colour. Drawn by the same headless Chrome as the captions
+// card belongs to the film instead of cutting to a flat colour. Drawn by the same headless Camoucat as the captions
 // (ffmpeg here has no text filters). Type is sized from the frame's short side, so a vertical 9:16 card reads on a phone.
 export async function renderEndCard(text: string, width: number, height: number, background: string | undefined, out: string): Promise<string> {
   const bg = background && existsSync(background) ? `data:image/jpeg;base64,${readFileSync(background).toString("base64")}` : "";
