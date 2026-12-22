@@ -93,6 +93,7 @@ export async function startServerInstance(core: Core, requestedPort = PORT): Pro
   mkdirSync(UPLOAD_DIR, { recursive: true });
   let boundPort = requestedPort;
   let token = loadOrCreateToken(boundPort);
+  const acceptedTokens = new Set<string>([token]);
   let allowedHosts = new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`]);
 
   const server = createServer(async (req, res) => {
@@ -104,17 +105,25 @@ export async function startServerInstance(core: Core, requestedPort = PORT): Pro
       if (req.method === "GET" && url.pathname === "/api/health") return json(res, 200, { name: "flow-mcp" });
       if (url.pathname === "/favicon.ico") return void res.writeHead(204).end();
       if (req.method === "GET" && url.pathname === "/") {
-        token = readDiskToken(boundPort) ?? token;
+        const disk = readDiskToken(boundPort);
+        if (disk) {
+          token = disk;
+          acceptedTokens.add(disk);
+        }
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
         return res.end(readFileSync(STUDIO_HTML, "utf8").replace("__FLOW_TOKEN__", token));
       }
 
       const rawGiven = req.headers["x-flow-token"] ?? url.searchParams.get("token");
       const given = Array.isArray(rawGiven) ? rawGiven[0] : rawGiven;
-      if (given !== token) {
+      if (!given || !acceptedTokens.has(given)) {
         const disk = readDiskToken(boundPort);
-        if (disk && given === disk) token = disk;
-        else return json(res, 401, { error: "Missing or wrong token." });
+        if (disk && given === disk) {
+          token = disk;
+          acceptedTokens.add(disk);
+        } else {
+          return json(res, 401, { error: "Missing or wrong token." });
+        }
       }
 
       if (req.method === "GET" && url.pathname === "/media") return sendMedia(req, res, url.searchParams.get("path") ?? "");
@@ -150,6 +159,8 @@ export async function startServerInstance(core: Core, requestedPort = PORT): Pro
     if (addr && typeof addr === "object") {
       boundPort = addr.port;
       token = loadOrCreateToken(boundPort);
+      acceptedTokens.clear();
+      acceptedTokens.add(token);
       allowedHosts = new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`]);
     }
     mkdirSync(HOME_DIR, { recursive: true });

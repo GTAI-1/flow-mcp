@@ -613,10 +613,18 @@ export class LocalCore implements Core {
       await new Promise((r) => setTimeout(r, 3000));
     }
     const jobs = pick();
+    const missing = (job_ids ?? []).filter((id) => !this.queue.get(id));
+    const unknown = missing.map((id) => ({
+      id,
+      status: "unknown" as const,
+      files: [] as string[],
+      note: "This flow-mcp owner has no record of this job (the previous owner may have exited). Stop polling flow_wait and check Flow (flow_assets / flow_download) before running it again.",
+    }));
     return {
-      finished: jobs.every((j) => j.status !== "queued" && j.status !== "running"),
+      finished: missing.length === 0 && jobs.every((j) => j.status !== "queued" && j.status !== "running"),
+      ...(missing.length ? { unknown_job_ids: missing } : {}),
       pacing: this.queue.pausedReason,
-      jobs: jobs.map(jobView),
+      jobs: [...jobs.map(jobView), ...unknown],
     };
   }
 

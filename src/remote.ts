@@ -73,12 +73,59 @@ export class RemoteCore implements Core {
   private promoted = false;
   private promoting?: Promise<StartedServer>;
   private serverClose?: () => Promise<void>;
+  private readonly remoteActiveJobs = new Set<string>();
+  private readonly lostOwnerJobs = new Set<string>();
   constructor(
     private readonly local?: Core,
     private readonly port = PORT,
   ) {}
 
   close = (): Promise<void> => this.serverClose?.() ?? Promise.resolve();
+
+  private trackRemoteJobs(method: keyof Core, data: unknown): void {
+    if (!data || typeof data !== "object") return;
+    const d = data as { id?: unknown; status?: unknown; jobs?: { id?: unknown; status?: unknown }[] };
+    const isActive = (s: unknown) => s === "queued" || s === "running";
+    if ((method === "status" || method === "wait") && Array.isArray(d.jobs)) {
+      const seen = new Set<string>();
+      for (const j of d.jobs) {
+        if (typeof j?.id !== "string") continue;
+        seen.add(j.id);
+        if (isActive(j.status)) this.remoteActiveJobs.add(j.id);
+        else {
+          this.remoteActiveJobs.delete(j.id);
+          this.lostOwnerJobs.delete(j.id);
+        }
+      }
+      // JobQueue never deletes jobs within one owner's lifetime, so an active job vanishing from an unscoped status/wait
+      // snapshot means a new owner with a fresh queue replaced the old one.
+      if (method === "status") {
+        for (const id of this.remoteActiveJobs) {
+          if (!seen.has(id)) {
+            this.lostOwnerJobs.add(id);
+            this.remoteActiveJobs.delete(id);
+          }
+        }
+      }
+      return;
+    }
+    const items = Array.isArray(d.jobs) ? d.jobs : typeof d.id === "string" ? [d] : [];
+    for (const j of items) {
+      if (typeof j?.id !== "string") continue;
+      if (isActive(j.status)) this.remoteActiveJobs.add(j.id);
+      else {
+        this.remoteActiveJobs.delete(j.id);
+        this.lostOwnerJobs.delete(j.id);
+      }
+    }
+  }
+
+  private promote(close: () => Promise<void>): void {
+    this.promoted = true;
+    this.serverClose = close;
+    for (const id of this.remoteActiveJobs) this.lostOwnerJobs.add(id);
+    this.remoteActiveJobs.clear();
+  }
 
   private async call(method: keyof Core, args: unknown): Promise<unknown> {
     if (this.promoted && this.local) return (this.local[method] as (a: unknown) => Promise<unknown>)(args);
@@ -93,8 +140,7 @@ export class RemoteCore implements Core {
       });
       const started = await this.promoting;
       if (started.role === "owner" || started.role === "none") {
-        this.promoted = true;
-        this.serverClose = started.close;
+        this.promote(started.close);
         return (this.local[method] as (a: unknown) => Promise<unknown>)(args);
       }
       if (!isConnectionRefused(err) && !READ_ONLY_METHODS.has(method)) throw err;
@@ -102,6 +148,7 @@ export class RemoteCore implements Core {
     }
     const data = (await res.json()) as { error?: string };
     if (!res.ok) throw new Error(data.error ?? `flow-mcp owner process answered ${res.status}`);
+    this.trackRemoteJobs(method, data);
     return data;
   }
 
@@ -140,8 +187,40 @@ export class RemoteCore implements Core {
     const deadline = Date.now() + a.timeout_seconds * 1000;
     for (;;) {
       const left = Math.ceil((deadline - Date.now()) / 1000);
-      const out = (await this.call("wait", { ...a, timeout_seconds: Math.max(5, Math.min(120, left)) })) as { finished: boolean };
-      if (out.finished || left <= 120) return out;
+      const out = (await this.call("wait", { ...a, timeout_seconds: Math.max(5, Math.min(120, left)) })) as {
+        finished: boolean;
+        unknown_job_ids?: string[];
+        jobs?: { id?: string; status?: string }[];
+      };
+      if (a.job_ids?.length) {
+        for (const id of a.job_ids) {
+          this.remoteActiveJobs.delete(id);
+          this.lostOwnerJobs.delete(id);
+        }
+      } else if (this.remoteActiveJobs.size || this.lostOwnerJobs.size) {
+        const returnedIds = new Set((out.jobs ?? []).map((j) => j.id).filter((id): id is string => Boolean(id)));
+        const vanished = [...new Set([...this.lostOwnerJobs, ...[...this.remoteActiveJobs].filter((id) => !returnedIds.has(id))])];
+        if (vanished.length) {
+          for (const id of vanished) {
+            this.lostOwnerJobs.delete(id);
+            this.remoteActiveJobs.delete(id);
+          }
+          const lostEntries = vanished.map((id) => ({
+            id,
+            status: "unknown" as const,
+            files: [] as string[],
+            note: "This flow-mcp owner has no record of this job (the previous owner may have exited). Stop polling flow_wait and check Flow (flow_assets / flow_download) before running it again.",
+          }));
+          return {
+            ...out,
+            finished: false,
+            unknown_job_ids: [...(out.unknown_job_ids ?? []), ...vanished],
+            jobs: [...(out.jobs ?? []), ...lostEntries],
+          };
+        }
+      }
+      const stillActive = out.jobs?.some((j) => j.status === "queued" || j.status === "running") ?? !out.finished;
+      if (out.finished || !stillActive || left <= 120) return out;
     }
   }
 }
