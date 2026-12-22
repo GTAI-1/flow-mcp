@@ -434,13 +434,38 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
 <dialog id="viewer"><div class="viewbar"><button type="button" class="btn small ghost" id="viewerTrash" style="border-color:var(--bad);color:var(--bad)">Move to <span data-place="bin">the Mac's Trash</span></button><button type="button" class="btn small" onclick="viewer.close()" autofocus>Close</button></div><div id="viewerBody"></div><p class="empty" id="viewerPath"></p></dialog>
 <input type="file" id="file" hidden>
 <script>
-const TOKEN = "__FLOW_TOKEN__";
+let TOKEN = "__FLOW_TOKEN__";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const LIVE = location.protocol.startsWith("http") && TOKEN !== "__FLOW_" + "TOKEN__";
+let refreshingToken = null;
+const refreshToken = (staleToken) => {
+  if (TOKEN !== staleToken) return Promise.resolve(true);
+  return (refreshingToken ??= (async () => {
+    try {
+      const html = await (await fetch("/", { cache: "no-store" })).text();
+      const m = html.match(/\bTOKEN\s*=\s*"([0-9a-f]{32,})"/i);
+      if (!m) return false;
+      const changed = m[1] !== staleToken;
+      if (m[1] !== TOKEN) {
+        TOKEN = m[1];
+        for (const el of $$("[src*='/media?token=']")) el.src = el.src.replace(/([?&]token=)[0-9a-f]+/i, `$1${TOKEN}`);
+      }
+      return changed;
+    } finally { refreshingToken = null; }
+  })());
+};
+const authedFetch = async (url, init = {}) => {
+  const sentToken = TOKEN;
+  let res = await fetch(url, { ...init, headers: { ...(init.headers || {}), "x-flow-token": sentToken } });
+  if (res.status === 401 && (await refreshToken(sentToken).catch(() => false))) {
+    res = await fetch(url, { ...init, headers: { ...(init.headers || {}), "x-flow-token": TOKEN } });
+  }
+  return res;
+};
 const api = async (method, body = {}) => {
-  const res = await fetch(`/api/${method}`, { method: "POST", headers: { "content-type": "application/json", "x-flow-token": TOKEN }, body: JSON.stringify(body) });
+  const res = await authedFetch(`/api/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
@@ -551,7 +576,7 @@ document.addEventListener("click", (e) => {
 $("#file").addEventListener("change", async (e) => {
   const f = e.target.files[0]; e.target.value = ""; if (!f || !pickTarget || !guard()) return;
   try {
-    const res = await fetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: "POST", headers: { "x-flow-token": TOKEN }, body: f });
+    const res = await authedFetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
     const data = await res.json(); if (!res.ok) throw new Error(data.error);
     setSlot(pickTarget.kind, pickTarget.i, { path: data.path, name: f.name });
   } catch (err) { toast(err.message, true); }

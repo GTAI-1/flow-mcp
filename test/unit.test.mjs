@@ -162,3 +162,123 @@ describe("Google speech limits", async () => {
     assert.equal(perMinuteWait(e), undefined);
   });
 });
+
+describe("multi-session token persistence and owner failover", async () => {
+  const { TOKEN_FILE, loadOrCreateToken, readDiskToken, startServerInstance, tokenFileForPort } = await import("../dist/server.js");
+  const { RemoteCore, isConnectionRefused } = await import("../dist/remote.js");
+
+  test("reuses the existing local token and isolates non-default ports", () => {
+    const first = loadOrCreateToken();
+    const second = loadOrCreateToken();
+    assert.equal(first, second);
+    assert.match(first, /^[0-9a-f]{48}$/);
+    assert.equal(readDiskToken(), first);
+
+    const otherPortToken = loadOrCreateToken(18787);
+    assert.notEqual(tokenFileForPort(18787), TOKEN_FILE);
+    assert.equal(readDiskToken(), first);
+    assert.equal(readDiskToken(18787), otherPortToken);
+
+    const rotated = "a".repeat(48);
+    writeFileSync(TOKEN_FILE, rotated, { mode: 0o600 });
+    assert.equal(loadOrCreateToken(), rotated);
+  });
+
+  test("isConnectionRefused matches ECONNREFUSED only, never mid-flight drops", () => {
+    const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8787"), { code: "ECONNREFUSED" });
+    const wrapped = new TypeError("fetch failed", { cause: new AggregateError([refused], "connect failed") });
+    const reset = new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+    assert.equal(isConnectionRefused(refused), true);
+    assert.equal(isConnectionRefused(wrapped), true);
+    assert.equal(isConnectionRefused(reset), false);
+  });
+
+  test("a client follows token updates and takes over cleanly when the first owner exits", async () => {
+    const owner1 = await startServerInstance(new LocalCore(), 0);
+    assert.equal(owner1.role, "owner");
+    const port = owner1.port;
+
+    const clientB = new RemoteCore(new LocalCore(), port);
+    const siblingCheck = await startServerInstance(new LocalCore(), port);
+    assert.equal(siblingCheck.role, "client");
+
+    try {
+      const list1 = await clientB.techniques({});
+      assert.ok(Array.isArray(list1) && list1.length > 0);
+
+      // Capture the initial Studio token before rotation, then rotate the disk token: both MCP clients (new token)
+      // and already-open Studio tabs (initial token) continue working without 401s.
+      const studioHtml1 = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+      const studioMatch1 = studioHtml1.match(/\bTOKEN\s*=\s*"([0-9a-f]{32,})"/i);
+      assert.ok(studioMatch1);
+      const initialStudioToken = studioMatch1[1];
+
+      writeFileSync(tokenFileForPort(port), "b".repeat(48), { mode: 0o600 });
+      const list2 = await clientB.techniques({});
+      assert.equal(list2.length, list1.length);
+
+      const studioStillAuthed = await fetch(`http://127.0.0.1:${port}/api/techniques`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-flow-token": initialStudioToken },
+        body: "{}",
+      });
+      assert.equal(studioStillAuthed.status, 200);
+
+      // When the original owner exits, clientB takes over the port and serves both itself and a third client.
+      await owner1.close();
+      const list3 = await clientB.techniques({});
+      assert.equal(list3.length, list1.length);
+
+      // An open Studio tab can re-fetch / on the promoted owner and extract the current token via the same regex.
+      const studioHtml2 = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+      const studioMatch2 = studioHtml2.match(/\bTOKEN\s*=\s*"([0-9a-f]{32,})"/i);
+      assert.equal(studioMatch2?.[1], "b".repeat(48));
+
+      const clientC = new RemoteCore(undefined, port);
+      const list4 = await clientC.techniques({});
+      assert.equal(list4.length, list1.length);
+
+      // Waiting on a job ID from the dead owner explicitly reports it as unknown (finished: false) instead of { finished: true, jobs: [] }.
+      const lostWait = await clientC.wait({ job_ids: ["deadbeef"], timeout_seconds: 200 });
+      assert.equal(lostWait.finished, false);
+      assert.deepEqual(lostWait.unknown_job_ids, ["deadbeef"]);
+      assert.equal(lostWait.jobs.length, 1);
+      assert.equal(lostWait.jobs[0].id, "deadbeef");
+      assert.equal(lostWait.jobs[0].status, "unknown");
+    } finally {
+      await owner1.close();
+      await clientB.close();
+    }
+  });
+
+  test("unscoped wait after owner exit surfaces active jobs even if a prior scoped wait timed out", async () => {
+    const stubOwnerCore = Object.assign(new LocalCore(), {
+      wait: async () => ({ finished: false, pacing: null, jobs: [{ id: "lost-job-1", status: "running", files: [] }] }),
+    });
+    const owner1 = await startServerInstance(stubOwnerCore, 0);
+    const port = owner1.port;
+    const clientB = new RemoteCore(new LocalCore(), port);
+    try {
+      // A scoped wait times out while lost-job-1 is still running on owner1.
+      const timedOut = await clientB.wait({ job_ids: ["lost-job-1"], timeout_seconds: 5 });
+      assert.equal(timedOut.finished, false);
+      assert.equal(timedOut.jobs[0].status, "running");
+
+      // owner1 exits before the job finishes; a subsequent unscoped wait must still report lost-job-1 as unknown.
+      await owner1.close();
+      const waitOut = await clientB.wait({ timeout_seconds: 5 });
+      assert.equal(waitOut.finished, false);
+      assert.deepEqual(waitOut.unknown_job_ids, ["lost-job-1"]);
+      assert.equal(waitOut.jobs[0].id, "lost-job-1");
+      assert.equal(waitOut.jobs[0].status, "unknown");
+
+      // Once surfaced, subsequent unscoped waits on an idle queue behave normally again.
+      const waitAfter = await clientB.wait({ timeout_seconds: 5 });
+      assert.equal(waitAfter.finished, true);
+      assert.deepEqual(waitAfter.jobs, []);
+    } finally {
+      await owner1.close();
+      await clientB.close();
+    }
+  });
+});

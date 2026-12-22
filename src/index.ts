@@ -9,7 +9,7 @@ import { PORT, startServer } from "./server.js";
 
 const local = new LocalCore();
 const role = await startServer(local);
-const core: Core = role === "client" ? new RemoteCore() : local;
+const core: Core = role === "client" ? new RemoteCore(local) : local;
 const studio = role === "none" ? undefined : `http://127.0.0.1:${PORT}`;
 
 const server = new McpServer({ name: "flow-mcp", version: "0.2.0" });
