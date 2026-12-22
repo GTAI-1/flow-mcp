@@ -251,15 +251,20 @@ describe("multi-session token persistence and owner failover", async () => {
     }
   });
 
-  test("unscoped wait after owner exit surfaces active jobs that were tracked on the dead owner", async () => {
+  test("unscoped wait after owner exit surfaces active jobs even if a prior scoped wait timed out", async () => {
     const stubOwnerCore = Object.assign(new LocalCore(), {
-      status: async () => ({ jobs: [{ id: "lost-job-1", status: "running", files: [] }] }),
+      wait: async () => ({ finished: false, pacing: null, jobs: [{ id: "lost-job-1", status: "running", files: [] }] }),
     });
     const owner1 = await startServerInstance(stubOwnerCore, 0);
     const port = owner1.port;
     const clientB = new RemoteCore(new LocalCore(), port);
     try {
-      await clientB.status({ detailed: false });
+      // A scoped wait times out while lost-job-1 is still running on owner1.
+      const timedOut = await clientB.wait({ job_ids: ["lost-job-1"], timeout_seconds: 5 });
+      assert.equal(timedOut.finished, false);
+      assert.equal(timedOut.jobs[0].status, "running");
+
+      // owner1 exits before the job finishes; a subsequent unscoped wait must still report lost-job-1 as unknown.
       await owner1.close();
       const waitOut = await clientB.wait({ timeout_seconds: 5 });
       assert.equal(waitOut.finished, false);

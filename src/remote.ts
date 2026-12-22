@@ -193,13 +193,15 @@ export class RemoteCore implements Core {
         jobs?: { id?: string; status?: string }[];
       };
       if (a.job_ids?.length) {
-        for (const id of a.job_ids) {
-          this.remoteActiveJobs.delete(id);
-          this.lostOwnerJobs.delete(id);
+        for (const j of out.jobs ?? []) {
+          if (j.id && j.status !== "queued" && j.status !== "running") {
+            this.remoteActiveJobs.delete(j.id);
+            this.lostOwnerJobs.delete(j.id);
+          }
         }
       } else if (this.remoteActiveJobs.size || this.lostOwnerJobs.size) {
         const returnedIds = new Set((out.jobs ?? []).map((j) => j.id).filter((id): id is string => Boolean(id)));
-        const vanished = [...new Set([...this.lostOwnerJobs, ...[...this.remoteActiveJobs].filter((id) => !returnedIds.has(id))])];
+        const vanished = [...new Set([...this.lostOwnerJobs, ...this.remoteActiveJobs])].filter((id) => !returnedIds.has(id));
         if (vanished.length) {
           for (const id of vanished) {
             this.lostOwnerJobs.delete(id);

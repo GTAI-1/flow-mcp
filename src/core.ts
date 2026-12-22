@@ -607,13 +607,13 @@ export class LocalCore implements Core {
   }
 
   async wait({ job_ids, timeout_seconds }: Args<"wait">) {
-    const pick = () => (job_ids ? job_ids.map((id) => this.queue.get(id)).filter((j): j is Job => Boolean(j)) : this.queue.list());
+    const pick = () => (job_ids?.length ? job_ids.map((id) => this.queue.get(id)).filter((j): j is Job => Boolean(j)) : this.queue.list());
     const deadline = Date.now() + timeout_seconds * 1000;
     while (Date.now() < deadline && pick().some((j) => j.status === "queued" || j.status === "running")) {
       await new Promise((r) => setTimeout(r, 3000));
     }
     const jobs = pick();
-    const missing = (job_ids ?? []).filter((id) => !this.queue.get(id));
+    const missing = (job_ids?.length ? job_ids : []).filter((id) => !this.queue.get(id));
     const unknown = missing.map((id) => ({
       id,
       status: "unknown" as const,
