@@ -162,3 +162,66 @@ describe("Google speech limits", async () => {
     assert.equal(perMinuteWait(e), undefined);
   });
 });
+
+describe("multi-session token persistence and owner failover", async () => {
+  const { TOKEN_FILE, loadOrCreateToken, readDiskToken, startServerInstance, tokenFileForPort } = await import("../dist/server.js");
+  const { RemoteCore, isConnectionRefused } = await import("../dist/remote.js");
+
+  test("reuses the existing local token and isolates non-default ports", () => {
+    const first = loadOrCreateToken();
+    const second = loadOrCreateToken();
+    assert.equal(first, second);
+    assert.match(first, /^[0-9a-f]{48}$/);
+    assert.equal(readDiskToken(), first);
+
+    const otherPortToken = loadOrCreateToken(18787);
+    assert.notEqual(tokenFileForPort(18787), TOKEN_FILE);
+    assert.equal(readDiskToken(), first);
+    assert.equal(readDiskToken(18787), otherPortToken);
+
+    const rotated = "a".repeat(48);
+    writeFileSync(TOKEN_FILE, rotated, { mode: 0o600 });
+    assert.equal(loadOrCreateToken(), rotated);
+  });
+
+  test("isConnectionRefused matches ECONNREFUSED only, never mid-flight drops", () => {
+    const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8787"), { code: "ECONNREFUSED" });
+    const wrapped = new TypeError("fetch failed", { cause: new AggregateError([refused], "connect failed") });
+    const reset = new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+    assert.equal(isConnectionRefused(refused), true);
+    assert.equal(isConnectionRefused(wrapped), true);
+    assert.equal(isConnectionRefused(reset), false);
+  });
+
+  test("a client follows token updates and takes over cleanly when the first owner exits", async () => {
+    const owner1 = await startServerInstance(new LocalCore(), 0);
+    assert.equal(owner1.role, "owner");
+    const port = owner1.port;
+
+    const clientB = new RemoteCore(new LocalCore(), port);
+    const siblingCheck = await startServerInstance(new LocalCore(), port);
+    assert.equal(siblingCheck.role, "client");
+
+    try {
+      const list1 = await clientB.techniques({});
+      assert.ok(Array.isArray(list1) && list1.length > 0);
+
+      // Rotating the token file on disk does not break the running owner or existing clients.
+      writeFileSync(tokenFileForPort(port), "b".repeat(48), { mode: 0o600 });
+      const list2 = await clientB.techniques({});
+      assert.equal(list2.length, list1.length);
+
+      // When the original owner exits, clientB takes over the port and serves both itself and a third client.
+      await owner1.close();
+      const list3 = await clientB.techniques({});
+      assert.equal(list3.length, list1.length);
+
+      const clientC = new RemoteCore(undefined, port);
+      const list4 = await clientC.techniques({});
+      assert.equal(list4.length, list1.length);
+    } finally {
+      await owner1.close();
+      await clientB.close();
+    }
+  });
+});

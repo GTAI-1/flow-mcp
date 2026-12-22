@@ -8,8 +8,10 @@ import { CACHE_DIR as CAPTIONS_DIR } from "./captions.js";
 import { HOME_DIR } from "./chrome.js";
 import { OUTPUT_ROOT, shapes, type Core } from "./core.js";
 
-export const PORT = Number(process.env.FLOW_MCP_PORT ?? 8787);
-export const TOKEN_FILE = join(HOME_DIR, "token");
+export const DEFAULT_PORT = 8787;
+export const PORT = Number(process.env.FLOW_MCP_PORT ?? DEFAULT_PORT);
+export const tokenFileForPort = (port = PORT): string => join(HOME_DIR, port === DEFAULT_PORT ? "token" : `token-${port}`);
+export const TOKEN_FILE = tokenFileForPort();
 const UPLOAD_DIR = join(HOME_DIR, "uploads");
 const STUDIO_HTML = fileURLToPath(new URL("../studio/index.html", import.meta.url));
 const MAX_UPLOAD = 200 * 1024 * 1024;
@@ -60,12 +62,38 @@ function sendMedia(req: IncomingMessage, res: ServerResponse, file: string) {
 
 export type ServerRole = "owner" | "client" | "none";
 
+export interface StartedServer {
+  role: ServerRole;
+  port: number;
+  close: () => Promise<void>;
+}
+
+export function readDiskToken(port = PORT): string | undefined {
+  try {
+    const existing = readFileSync(tokenFileForPort(port), "utf8").trim();
+    if (/^[0-9a-f]{32,}$/i.test(existing)) return existing;
+  } catch {}
+  return undefined;
+}
+
+// Reuses the existing local 0600 token file when present so long-lived sibling MCP clients (Claude, Codex,
+// Antigravity, Studio) never drift out of sync across restarts, and isolates non-default FLOW_MCP_PORT runs.
+export function loadOrCreateToken(port = PORT): string {
+  const existing = readDiskToken(port);
+  if (existing) return existing;
+  mkdirSync(HOME_DIR, { recursive: true });
+  const fresh = randomBytes(24).toString("hex");
+  writeFileSync(tokenFileForPort(port), fresh, { mode: 0o600 });
+  return fresh;
+}
+
 // Serves the Studio panel and a JSON API on localhost. Returns "client" when another flow-mcp process already
 // owns the port (that process owns the Flow tab and the queue), "none" when the port is taken by something else.
-export async function startServer(core: Core): Promise<ServerRole> {
+export async function startServerInstance(core: Core, requestedPort = PORT): Promise<StartedServer> {
   mkdirSync(UPLOAD_DIR, { recursive: true });
-  const token = randomBytes(24).toString("hex");
-  const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+  let boundPort = requestedPort;
+  let token = loadOrCreateToken(boundPort);
+  let allowedHosts = new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`]);
 
   const server = createServer(async (req, res) => {
     try {
@@ -76,12 +104,18 @@ export async function startServer(core: Core): Promise<ServerRole> {
       if (req.method === "GET" && url.pathname === "/api/health") return json(res, 200, { name: "flow-mcp" });
       if (url.pathname === "/favicon.ico") return void res.writeHead(204).end();
       if (req.method === "GET" && url.pathname === "/") {
+        token = readDiskToken(boundPort) ?? token;
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
         return res.end(readFileSync(STUDIO_HTML, "utf8").replace("__FLOW_TOKEN__", token));
       }
 
-      const given = req.headers["x-flow-token"] ?? url.searchParams.get("token");
-      if (given !== token) return json(res, 401, { error: "Missing or wrong token." });
+      const rawGiven = req.headers["x-flow-token"] ?? url.searchParams.get("token");
+      const given = Array.isArray(rawGiven) ? rawGiven[0] : rawGiven;
+      if (given !== token) {
+        const disk = readDiskToken(boundPort);
+        if (disk && given === disk) token = disk;
+        else return json(res, 401, { error: "Missing or wrong token." });
+      }
 
       if (req.method === "GET" && url.pathname === "/media") return sendMedia(req, res, url.searchParams.get("path") ?? "");
 
@@ -108,29 +142,46 @@ export async function startServer(core: Core): Promise<ServerRole> {
 
   const listening = await new Promise<boolean>((ok) => {
     server.once("error", () => ok(false));
-    server.listen(PORT, "127.0.0.1", () => ok(true));
+    server.listen(requestedPort, "127.0.0.1", () => ok(true));
   });
+  const noopClose = async () => {};
   if (listening) {
+    const addr = server.address();
+    if (addr && typeof addr === "object") {
+      boundPort = addr.port;
+      token = loadOrCreateToken(boundPort);
+      allowedHosts = new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`]);
+    }
     mkdirSync(HOME_DIR, { recursive: true });
-    writeFileSync(TOKEN_FILE, token, { mode: 0o600 });
-    return "owner";
+    if (!readDiskToken(boundPort)) writeFileSync(tokenFileForPort(boundPort), token, { mode: 0o600 });
+    const close = () =>
+      new Promise<void>((resolve) => {
+        server.closeIdleConnections?.();
+        server.close(() => resolve());
+      });
+    return { role: "owner", port: boundPort, close };
   }
   // The port is taken. Who has it matters enormously: becoming a second LOCAL core means two processes drive the same
   // Flow tab with separate queues, which is how a shot got generated and charged twice while flow_status reported an
   // empty queue (2026-09-20). Claude Desktop starts several of these at once and the owner is often still booting, or
   // busy inside a Playwright call, so one 2 s health check timing out proves nothing.
   for (let attempt = 0; attempt < 8; attempt++) {
-    const other = (await fetch(`http://127.0.0.1:${PORT}/api/health`, { signal: AbortSignal.timeout(3000) }).then(
+    const other = (await fetch(`http://127.0.0.1:${requestedPort}/api/health`, { signal: AbortSignal.timeout(3000) }).then(
       (r) => r.json(),
       () => null,
     )) as { name?: string } | null;
-    if (other?.name === "flow-mcp") return "client";
+    if (other?.name === "flow-mcp") return { role: "client", port: requestedPort, close: noopClose };
     // A valid answer from something that is NOT us means the port belongs to an unrelated program, and driving Flow
     // locally is safe.
-    if (other) return "none";
+    if (other) return { role: "none", port: requestedPort, close: noopClose };
     await new Promise((r) => setTimeout(r, 1500));
   }
   // Never confirmed, but something holds the port and it is most likely a busy sibling. Defer to it: a client whose
   // calls fail loudly is far better than a second process silently spending the user's credits.
-  return "client";
+  return { role: "client", port: requestedPort, close: noopClose };
+}
+
+export async function startServer(core: Core, port = PORT): Promise<ServerRole> {
+  const { role } = await startServerInstance(core, port);
+  return role;
 }

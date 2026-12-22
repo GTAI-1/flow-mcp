@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { HOME_DIR } from "./chrome.js";
 import { captionPreviewHere, captionSetupHere, captionsHere, narrateHere, presenterHere, transcribeHere, voicesHere, type Core } from "./core.js";
 import { stageCopy } from "./flow.js";
-import { PORT, TOKEN_FILE } from "./server.js";
+import { PORT, loadOrCreateToken, startServerInstance, type StartedServer } from "./server.js";
 
 // The owner process may not be allowed to read the folders macOS protects per app (Claude Desktop's own flow-mcp got
 // EPERM on a reference under ~/Desktop), while this process can. So files there are copied into HOME_DIR/uploads
@@ -45,42 +45,89 @@ export function stageFiles(value: unknown, key = "", seen = new Map<string, stri
   return value;
 }
 
-// Used when another flow-mcp process (Studio or a second Claude client) already owns the Flow tab and queue.
-async function call(method: string, args: unknown): Promise<unknown> {
-  const res = await fetch(`http://127.0.0.1:${PORT}/api/${method}`, {
+// Only treat TCP connection-refused errors as a clean pre-request owner exit. Mid-flight socket resets (ECONNRESET)
+// are safe to recover automatically for read-only calls, never for mutating calls such as flow_generate where the old
+// owner may have already clicked Start generation before dying.
+const READ_ONLY_METHODS = new Set<keyof Core>(["status", "assets", "characters", "techniques", "outputs", "wait"]);
+
+export function isConnectionRefused(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; cause?: unknown; errors?: unknown[] };
+  if (e.code === "ECONNREFUSED") return true;
+  if (Array.isArray(e.errors) && e.errors.some(isConnectionRefused)) return true;
+  if (e.cause) return isConnectionRefused(e.cause);
+  return false;
+}
+
+// Used when another flow-mcp process (Studio or a second MCP client) already owns the Flow tab and queue.
+// `connection: close` avoids pooled idle keep-alive sockets turning a later owner exit into an ambiguous ECONNRESET.
+async function postToOwner(port: number, method: string, args: unknown): Promise<Response> {
+  return fetch(`http://127.0.0.1:${port}/api/${method}`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-flow-token": readFileSync(TOKEN_FILE, "utf8").trim() },
+    headers: { "content-type": "application/json", connection: "close", "x-flow-token": loadOrCreateToken(port) },
     body: JSON.stringify(args ?? {}),
   });
-  const data = (await res.json()) as { error?: string };
-  if (!res.ok) throw new Error(data.error ?? `flow-mcp owner process answered ${res.status}`);
-  return data;
 }
 
 export class RemoteCore implements Core {
-  status = (a: unknown) => call("status", a);
-  generate = (a: unknown) => call("generate", stageFiles(a));
-  cancel = (a: unknown) => call("cancel", a);
-  retry = (a: unknown) => call("retry", a);
-  assets = (a: unknown) => call("assets", a);
-  download = (a: unknown) => call("download", a);
-  assemble = (a: unknown) => call("assemble", a);
-  techniques = (a: unknown) => call("techniques", a);
+  private promoted = false;
+  private promoting?: Promise<StartedServer>;
+  private serverClose?: () => Promise<void>;
+  constructor(
+    private readonly local?: Core,
+    private readonly port = PORT,
+  ) {}
+
+  close = (): Promise<void> => this.serverClose?.() ?? Promise.resolve();
+
+  private async call(method: keyof Core, args: unknown): Promise<unknown> {
+    if (this.promoted && this.local) return (this.local[method] as (a: unknown) => Promise<unknown>)(args);
+    let res: Response;
+    try {
+      res = await postToOwner(this.port, method, args);
+    } catch (err) {
+      const canRecover = isConnectionRefused(err) || READ_ONLY_METHODS.has(method);
+      if (!this.local || !canRecover) throw err;
+      this.promoting ??= startServerInstance(this.local, this.port).finally(() => {
+        this.promoting = undefined;
+      });
+      const started = await this.promoting;
+      if (started.role === "owner" || started.role === "none") {
+        this.promoted = true;
+        this.serverClose = started.close;
+        return (this.local[method] as (a: unknown) => Promise<unknown>)(args);
+      }
+      if (!isConnectionRefused(err) && !READ_ONLY_METHODS.has(method)) throw err;
+      res = await postToOwner(this.port, method, args);
+    }
+    const data = (await res.json()) as { error?: string };
+    if (!res.ok) throw new Error(data.error ?? `flow-mcp owner process answered ${res.status}`);
+    return data;
+  }
+
+  status = (a: unknown) => this.call("status", a);
+  generate = (a: unknown) => this.call("generate", stageFiles(a));
+  cancel = (a: unknown) => this.call("cancel", a);
+  retry = (a: unknown) => this.call("retry", a);
+  assets = (a: unknown) => this.call("assets", a);
+  download = (a: unknown) => this.call("download", a);
+  assemble = (a: unknown) => this.call("assemble", a);
+  techniques = (a: unknown) => this.call("techniques", a);
   // Run here, not in the owner: they never touch Chrome, and the owner may be running older code.
   voices = voicesHere;
   narrate = narrateHere;
-  new_project = (a: unknown) => call("new_project", a);
-  character = (a: unknown) => call("character", stageFiles(a));
-  characters = () => call("characters", {});
-  character_edit = (a: unknown) => call("character_edit", a);
-  edit = (a: unknown) => call("edit", a);
-  extend = (a: unknown) => call("extend", a);
-  trash = (a: unknown) => call("trash", a);
-  discard = (a: unknown) => call("discard", a);
-  set_key = (a: unknown) => call("set_key", a);
-  continue_shot = (a: unknown) => call("continue_shot", stageFiles(a));
-  agent = (a: unknown) => call("agent", stageFiles(a));
-  outputs = () => call("outputs", {});
+  new_project = (a: unknown) => this.call("new_project", a);
+  character = (a: unknown) => this.call("character", stageFiles(a));
+  characters = () => this.call("characters", {});
+  character_edit = (a: unknown) => this.call("character_edit", a);
+  edit = (a: unknown) => this.call("edit", a);
+  extend = (a: unknown) => this.call("extend", a);
+  trash = (a: unknown) => this.call("trash", a);
+  discard = (a: unknown) => this.call("discard", a);
+  set_key = (a: unknown) => this.call("set_key", a);
+  continue_shot = (a: unknown) => this.call("continue_shot", stageFiles(a));
+  agent = (a: unknown) => this.call("agent", stageFiles(a));
+  outputs = () => this.call("outputs", {});
   // Captions, like narration, run here: they never touch the Flow Chrome.
   transcribe = transcribeHere;
   caption_preview = captionPreviewHere;
@@ -93,7 +140,7 @@ export class RemoteCore implements Core {
     const deadline = Date.now() + a.timeout_seconds * 1000;
     for (;;) {
       const left = Math.ceil((deadline - Date.now()) / 1000);
-      const out = (await call("wait", { ...a, timeout_seconds: Math.max(5, Math.min(120, left)) })) as { finished: boolean };
+      const out = (await this.call("wait", { ...a, timeout_seconds: Math.max(5, Math.min(120, left)) })) as { finished: boolean };
       if (out.finished || left <= 120) return out;
     }
   }
