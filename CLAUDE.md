@@ -49,6 +49,19 @@ OmniFlow (lingoflow.pro/omniflow), using subscription credits instead of the API
   a scene timeline with `Add clip` (native stitching), `Save frame`, `Download media`, history strip of
   project assets, `Done editing scene`, and `Back button to go to previous page`. Not automated yet.
 
+## Windows notes (seen live 2026-11-28 in Edge)
+
+- The agent switch also showed up as `Flow agent` (lower-case a), later the same day as `Flow Agent`, so `agentToggle()`
+  ignores case.
+- A docked agent panel can lack the `.agent-panel-header` markup. Its separator `Resize agent panel` still gives it away;
+  `closeAgentPanel()` falls back to that.
+- Right after an upload, the `Add ingredients to the prompt box` click can hang for Playwright's full 30 s and throw, so
+  `attachAsset`'s three tries never happened. It now clears backdrops and gives each click 8 s, then one forced click.
+- "UNUSUAL ACTIVITY": after about 60 images in one day a tile failed with "We noticed some unusual activity. Note that
+  browser extensions that modify the page may cause issues." It is Flow's own check on the account, not a busy server.
+  The driver throws a plain error and never presses Retry on it. Stop for an hour or more, then try one image by hand;
+  never loop on it or try to get around it. Before, it retried once and then reported "tile menu has no Download item".
+
 ## Status
 
 Verified unattended end to end: image (incl. x2 variants), text→video, first+last frame, reference_images (files and

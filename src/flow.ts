@@ -103,7 +103,8 @@ async function clearBackdrops(page: Page): Promise<void> {
 }
 
 // The agent's switch was renamed "Agent" -> "Flow Agent" (seen 2026-11-21); either name, and nothing else, is it.
-const agentToggle = (page: Page) => page.getByRole("button", { name: /^(Flow )?Agent$/ });
+// It also came back as "Flow agent" (seen 2026-11-28), so the match ignores case.
+const agentToggle = (page: Page) => page.getByRole("button", { name: /^(flow )?agent$/i });
 
 // AGENT-FIRST LAYOUT (Settings > General > "Use the new Flow Agent", early access for Ultra from 2026-12-15, mapped
 // 2026-12-16). There is no Flow Agent switch: the prompt box ("Describe your goal, @ to add media, / for direct
@@ -164,6 +165,13 @@ async function closeAgentPanel(page: Page): Promise<void> {
   if (await close.isVisible().catch(() => false)) {
     await close.click({ timeout: 5000 }).catch(() => {});
     await pause(page, 1000);
+    return;
+  }
+  // The same panel without that header markup (seen 2026-11-28): its "Resize agent panel" separator gives it away.
+  if (await page.getByRole("separator", { name: "Resize agent panel" }).isVisible().catch(() => false)) {
+    await clearBackdrops(page);
+    await page.getByRole("button", { name: "Close", exact: true }).first().click({ timeout: 5000 }).catch(() => {});
+    await pause(page, 1000);
   }
 }
 
@@ -205,7 +213,6 @@ async function readCredits(page: Page): Promise<number | undefined> {
 }
 
 const settingsTrigger = (page: Page) => page.getByRole("button", { name: "Settings trigger" });
-
 // Every finished tile carries its media id in data-media-id; some thumbnails also have it in the URL, but Flow
 // serves signed /asb/ links with no uuid, so the attribute comes first and the URL is only a fallback.
 // Video tiles at rest expose neither, and their signed thumbnail URL is re-signed over time - using it as a handle
@@ -406,6 +413,13 @@ async function waitForNewMedia(page: Page, before: string[], count: number, time
         ? " Flow thinks a face in this scene looks like a real, well-known person, usually one from an uploaded photo or a character made from one. Retrying will not change that: use a character drawn from a description (flow_character with `describe`) instead."
         : " Retrying the same prompt will not change that.";
       throw new Error(`Flow refused this generation on policy grounds: "${reason}" Nothing was charged.${hint}`);
+    }
+    // 2026-11-28: after dozens of generations in one day Flow failed a tile with "We noticed some unusual activity.
+    // Note that browser extensions that modify the page may cause issues." That is Flow's own abuse check on the
+    // account, not a busy server: pressing Retry only adds to it, and the old code then tried to download the failed
+    // tile and reported the misleading "tile menu has no Download item. It offered: Delete". Stop and say so.
+    if (/unusual activity/i.test(reason)) {
+      throw new Error(`Flow stopped this generation with its own activity check: "${reason}" Nothing was charged. Do not retry in a loop: stop generating for a while (an hour or more), then try one image by hand in the Flow window.`);
     }
     if (retriesLeft > 0) {
       retriesLeft--;
@@ -686,7 +700,15 @@ export async function attachAsset(page: Page, opener: Locator, assetName: string
       await page.keyboard.press("Escape");
       await pause(page, 800);
     }
-    await opener.click();
+    // 2026-11-28: right after an upload the click on "Add ingredients" hung for Playwright's full 30 s (the button
+    // resolved but never became clickable, while the fresh upload tile settled) and threw, so the three tries never
+    // happened. Clear menus/backdrops first and give each click its own short timeout so the loop really retries.
+    await clearBackdrops(page);
+    await opener.click({ timeout: 8000 }).catch(async () => {
+      await page.keyboard.press("Escape");
+      await pause(page, 800);
+      await opener.click({ timeout: 8000, force: true }).catch(() => {});
+    });
     opened = await Promise.race([shows(list, 5000), shows(all, 5000)]);
   }
   if (!opened) throw new Error(`Flow's media picker did not open (three tries) while attaching "${assetName}". Nothing was generated.`);
@@ -1354,6 +1376,7 @@ async function ensureProjectGrid(page: Page): Promise<void> {
   await showAllMedia(page, true);
   await pause(page, 800);
   await scrollToTop(page);
+  await closeAgentPanel(page);
 }
 
 // Drives one generation in the Flow tab and returns the downloaded file paths.
