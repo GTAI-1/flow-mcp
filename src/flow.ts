@@ -40,6 +40,24 @@ export async function getFlowState(detailed = false): Promise<FlowState> {
   return state;
 }
 
+// Navigate only to an existing Google Flow project. Never create a project or generate media here.
+export async function openProject(projectId: string): Promise<FlowState> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(projectId)) throw new Error("Invalid Flow project ID.");
+  const page = await getFlowPage();
+  const before = await getFlowState(false);
+  if (!before.signedIn || new URL(before.url).origin !== "https://flow.google.com") return before;
+  const target = `https://flow.google.com/project/${projectId}`;
+  if (new URL(page.url()).pathname !== `/project/${projectId}`) {
+    await page.goto(inEnglish(target), { waitUntil: "domcontentloaded", timeout: 30000 });
+  }
+  await page.getByRole("button", { name: "Account details" }).waitFor({ state: "visible", timeout: 15000 }).catch(() => {});
+  const after = await getFlowState(false);
+  if (after.signedIn && (new URL(after.url).origin !== "https://flow.google.com" || new URL(after.url).pathname !== `/project/${projectId}`)) {
+    return { ...after, inProject: false, hint: "Flow did not open the requested project. Verify access before generating." };
+  }
+  return after;
+}
+
 // Menus close on Escape; the account panel does not and needs its own close button.
 async function dismissOverlays(page: Page): Promise<void> {
   await leaveSideMenu(page);

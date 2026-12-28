@@ -250,6 +250,17 @@ server.registerTool(
 );
 
 server.registerTool(
+  "flow_open_project",
+  {
+    title: "Open an existing Flow project",
+    description: "Open an existing Google Flow project by its UUID in the dedicated Flow Chrome window. Does not generate media or spend credits. Refuses while jobs are queued or running. Verify status before generation.",
+    inputSchema: shapes.open_project,
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(core.open_project(args)),
+);
+
+server.registerTool(
   "flow_new_project",
   {
     title: "Start a new Flow project",
