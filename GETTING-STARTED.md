@@ -201,6 +201,7 @@ Voice, Restyle, Cut, Captions.
 |---|---|
 | The Claude app's Chat tab says to install in Terminal | The Chat tab can't run commands. Use Claude Code or the Code tab (Setup A), or follow Setup B |
 | The install stops with *403 Forbidden* or *blocked by a security policy* | Your network blocks some downloads (common on work and school networks). Try a home connection |
+| *"MCP not found"*, *404* or *401* right after adding it | It was added as a web address (HTTP or URL). Flow MCP has none: it runs on your computer and your app starts it with a command. Remove it, then follow Setup A, or B4 |
 | The tool doesn't show up in your assistant | Restart the assistant app. In the Claude app, check the path is the full path, that `npm run build` ran, and that you fully quit and reopened it |
 | It still doesn't show up | The app may not find Node. Run `which node` (Mac) or `where node` (Windows) and put that full path in `"command"` instead of `"node"` |
 | Mac: *EPERM: operation not permitted* | The folder is in Desktop, Documents or Downloads. Move it to your home folder and update the path |

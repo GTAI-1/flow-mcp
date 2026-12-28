@@ -16,7 +16,12 @@ import { TECHNIQUES, techniqueById } from "./techniques.js";
 export const OUTPUT_ROOT = process.env.FLOW_MCP_OUTPUT ?? join(homedir(), "flow-mcp-out");
 const words = (s: string) => s.split(/[^a-z0-9]+/i).filter((w) => w.length > 3).map((w) => w.toLowerCase());
 
-export const projectDir = (project: string) => resolve(OUTPUT_ROOT, project.replace(/[^\w.-]+/g, "_"));
+// Always a folder of its own inside the films folder: "." and ".." would be the films folder itself and the one above it.
+export function projectDir(project: string): string {
+  const name = project.replace(/[^\w.-]+/g, "_");
+  if (/^\.*$/.test(name)) throw new Error(`"${project}" can't be a project name: it needs at least one letter or number.`);
+  return resolve(OUTPUT_ROOT, name);
+}
 
 const sceneSchema = z.object({
   prompt: z.string().min(1).describe("Full English prompt for one clip: action, shot and camera move, location, style, light, sound."),

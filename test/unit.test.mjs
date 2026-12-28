@@ -1,7 +1,9 @@
 // Unit tests for the parts of flow-mcp that need no browser: run with `npm test` (it builds first).
 // They load the built files in dist/, with the home and output folders pointed at a throwaway place.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -9,12 +11,14 @@ import { after, describe, test } from "node:test";
 const scratch = mkdtempSync(join(tmpdir(), "flow-mcp-test-"));
 process.env.FLOW_MCP_HOME = join(scratch, "home");
 process.env.FLOW_MCP_OUTPUT = join(scratch, "out");
+process.env.FLOW_MCP_PORT = "8797";
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const { inEnglish } = await import("../dist/chrome.js");
-const { CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, matchScenes, newestNanoBanana } = await import("../dist/flow.js");
+const { AGENT_SWITCH, CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, isAnnounced, matchScenes, newestNanoBanana } = await import("../dist/flow.js");
 const { alignText } = await import("../dist/captions.js");
-const { LocalCore, shapes } = await import("../dist/core.js");
+const { LocalCore, projectDir, shapes } = await import("../dist/core.js");
+const { byteRange } = await import("../dist/server.js");
 const { z } = await import("zod");
 
 describe("inEnglish", () => {
@@ -160,5 +164,72 @@ describe("Google speech limits", async () => {
   test("a daily 429 does not wait", () => {
     const e = { message: "Quota exceeded.", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }, { retryDelay: "3s" }] };
     assert.equal(perMinuteWait(e), undefined);
+  });
+});
+
+describe("Flow's agent switch", () => {
+  test("every name it has had, in any case", () => {
+    for (const name of ["Agent", "Flow Agent", "Flow agent"]) assert.match(name, AGENT_SWITCH);
+  });
+  test("not the other agent buttons", () => {
+    for (const name of ["Agent settings", "Agent instructions", "Flow Agent settings"]) assert.doesNotMatch(name, AGENT_SWITCH);
+  });
+});
+
+describe("files in ~/Downloads", () => {
+  test("a name Flow's Chrome announced is ours, also when Chrome numbered it", () => {
+    assert.ok(isAnnounced("Paper boat.mp4", ["Paper boat.mp4"]));
+    assert.ok(isAnnounced("Paper boat (2).mp4", ["Paper boat.mp4"]));
+    assert.ok(isAnnounced("Take (1).mp4", ["Take (1).mp4"]));
+  });
+  test("anything else belongs to the user", () => {
+    assert.ok(!isAnnounced("invoice.pdf", ["Paper boat.mp4"]));
+    assert.ok(!isAnnounced("holiday.jpg", []));
+    assert.ok(!isAnnounced("Paper boat.pdf", ["Paper boat.mp4"]));
+  });
+});
+
+describe("project names", () => {
+  test("a project is a folder inside the films folder", () => {
+    assert.equal(projectDir("The Last Slice"), join(scratch, "out", "The_Last_Slice"));
+    assert.equal(projectDir("../../etc"), join(scratch, "out", ".._.._etc"));
+  });
+  test("names that would leave it are refused", () => {
+    for (const name of ["..", ".", "...", ""]) assert.throws(() => projectDir(name), /can't be a project name/);
+  });
+});
+
+describe("the panel's video requests", () => {
+  test("byteRange", () => {
+    assert.deepEqual(byteRange("bytes=0-99", 1000), { start: 0, end: 99 });
+    assert.deepEqual(byteRange("bytes=900-", 1000), { start: 900, end: 999 });
+    assert.deepEqual(byteRange("bytes=0-5000", 1000), { start: 0, end: 999 });
+    assert.deepEqual(byteRange("bytes=-100", 1000), { start: 900, end: 999 });
+    for (const bad of ["bytes=500-100", "bytes=1000-", "bytes=-0"]) assert.equal(byteRange(bad, 1000), null, bad);
+    for (const none of [undefined, "bytes=-", "bytes=a-b", "items=0-1"]) assert.equal(byteRange(none, 1000), undefined, String(none));
+  });
+  test("a bad range, a folder and a missing file get an answer and leave the server running", async () => {
+    const dir = join(scratch, "out", "clips");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "a.mp4"), Buffer.alloc(1000, 7));
+    // In a process of its own: what is being tested is that the process survives.
+    const code = `const { startServer } = await import(${JSON.stringify(new URL("../dist/server.js", import.meta.url).href)}); console.log(await startServer({}));`;
+    const server = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
+    after(() => server.kill());
+    const [role] = await once(server.stdout, "data");
+    assert.equal(String(role).trim(), "owner");
+    const token = readFileSync(join(scratch, "home", "token"), "utf8");
+    const get = (path, range) =>
+      fetch(`http://127.0.0.1:8797/media?token=${token}&path=${encodeURIComponent(path)}`, { headers: range ? { range } : {} });
+    const bad = await get(join(dir, "a.mp4"), "bytes=500-100");
+    assert.equal(bad.status, 416);
+    assert.equal(bad.headers.get("content-range"), "bytes */1000");
+    assert.equal((await get(dir)).status, 404);
+    assert.equal((await get(join(dir, "none.mp4"))).status, 404);
+    const part = await get(join(dir, "a.mp4"), "bytes=0-99");
+    assert.equal(part.status, 206);
+    assert.equal((await part.arrayBuffer()).byteLength, 100);
+    assert.equal((await (await get(join(dir, "a.mp4"))).arrayBuffer()).byteLength, 1000);
+    assert.equal(server.exitCode, null);
   });
 });

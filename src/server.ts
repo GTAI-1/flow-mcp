@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,19 +43,28 @@ function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
 
 const inside = (file: string, dir: string) => resolve(file).startsWith(resolve(dir) + sep);
 
+// The part of a file a Range header asks for: undefined = no usable range (send it all), null = a range the file cannot
+// satisfy (416). "bytes=500-100" used to be passed straight to the file stream, and the error ended the whole process.
+export function byteRange(header: string | undefined, size: number): { start: number; end: number } | null | undefined {
+  const m = header?.match(/^bytes=(\d*)-(\d*)$/);
+  if (!m || (!m[1] && !m[2])) return undefined;
+  const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2])); // "-500" = the last 500 bytes
+  const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  return start <= end ? { start, end } : null;
+}
+
 function sendMedia(req: IncomingMessage, res: ServerResponse, file: string) {
-  if (!(inside(file, OUTPUT_ROOT) || inside(file, UPLOAD_DIR) || inside(file, CAPTIONS_DIR)) || !existsSync(file)) return json(res, 404, { error: "Not found." });
-  const { size } = statSync(file);
+  const allowed = inside(file, OUTPUT_ROOT) || inside(file, UPLOAD_DIR) || inside(file, CAPTIONS_DIR);
+  const info = allowed ? statSync(file, { throwIfNoEntry: false }) : undefined;
+  if (!info?.isFile()) return json(res, 404, { error: "Not found." });
+  const { size } = info;
   const type = MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
-  const range = req.headers.range?.match(/bytes=(\d*)-(\d*)/);
-  if (range) {
-    const start = range[1] ? Number(range[1]) : 0;
-    const end = range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
-    res.writeHead(206, { "content-type": type, "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
-    return createReadStream(file, { start, end }).pipe(res);
-  }
-  res.writeHead(200, { "content-type": type, "accept-ranges": "bytes", "content-length": size });
-  createReadStream(file).pipe(res);
+  const range = byteRange(req.headers.range, size);
+  if (range === null) return void res.writeHead(416, { "content-range": `bytes */${size}` }).end();
+  if (range) res.writeHead(206, { "content-type": type, "accept-ranges": "bytes", "content-range": `bytes ${range.start}-${range.end}/${size}`, "content-length": range.end - range.start + 1 });
+  else res.writeHead(200, { "content-type": type, "accept-ranges": "bytes", "content-length": size });
+  // A file that vanishes or cannot be read ends this one answer, not the server.
+  createReadStream(file, range ?? {}).on("error", () => res.destroy()).pipe(res);
 }
 
 export type ServerRole = "owner" | "client" | "none";
@@ -101,6 +110,7 @@ export async function startServer(core: Core): Promise<ServerRole> {
       }
       json(res, 404, { error: "Not found." });
     } catch (err) {
+      if (res.headersSent) return void res.destroy();
       const message = err instanceof z.ZodError ? err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") : err instanceof Error ? err.message : String(err);
       json(res, 400, { error: message });
     }

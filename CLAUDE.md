@@ -907,3 +907,14 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
 - Google TTS 429s come in two kinds: per-minute (several takes at once; Google names a PerMinute quota and a retryDelay)
   and daily. speakWithGemini waits out the per-minute one (up to 3 times) and only the daily one falls back to Kokoro;
   before, four parallel takes put two lines in the wrong voice with a note blaming the daily limit.
+- FILES IN ~/Downloads (2026-12-28, issue 28): waitForDownloadedFile took ANY new file there as the result, so a user's
+  own download made during a wait was moved away and saved as a scene. watchDownloads(page) (call it right before the
+  click) now also collects the names Chrome announces (`Browser.downloadWillBegin`), and only an announced name (or the
+  same with Chrome's " (1)") is taken from ~/Downloads. The announcement still arrives after another CDP client resets
+  the folder to default, and for blob: ZIPs: checked with a throwaway headless Chrome and decoy files.
+- THE PANEL'S /media (2026-12-28, issue 48): a Range like "bytes=500-100", or a folder as the path, ended the whole
+  process (the stream error came after writeHead, then json() threw ERR_HTTP_HEADERS_SENT). byteRange() answers 416, streams
+  have an error handler, and the catch-all never writes a second header. projectDir refuses "." and "..".
+- "MCP NOT FOUND IN THIS HTTP" (a viewer, 2026-12-28): there is no HTTP transport; the server is stdio only and 8787 is the
+  panel. The guides now say so. `@flow-mcp/cli` on npm (ByteLand) is a different product; issues that mention
+  `unsupported_front_end` or version 2.x are about that one.

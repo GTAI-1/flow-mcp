@@ -65,6 +65,10 @@ everyday browser.
 
 ## Connect it to Claude, Codex or Antigravity
 
+> **Flow MCP has no web address.** It runs on your own computer, and your app starts it with a command. If your app
+> asks for a type, choose **command**, **local** or **stdio**, never *HTTP*, *SSE*, *URL* or *remote*. Neither the
+> GitHub link nor `http://127.0.0.1:8787` (that is the control panel) works as an MCP address.
+
 **Claude Code**
 
 ```bash
@@ -255,6 +259,8 @@ key → Save key**. It's checked with Google before it's saved, and stored only 
 
 | Symptom | Cause |
 |---|---|
+| *"MCP not found"*, *404*, *401* or a failed connection, right after adding it | It was added as an HTTP / URL server. Remove it and add it as a command: see [Connect it](#connect-it-to-claude-codex-or-antigravity) |
+| Your tools or errors don't match this page (`@flow-mcp/cli`, `unsupported_front_end`) | That is a different product with a similar name. This one is installed from this repo and isn't on npm |
 | Mac: the server will not start, `EPERM: operation not permitted` | The folder is in a macOS-protected location. Move it out of `~/Desktop`, `~/Documents` or `~/Downloads` and update the path in your Claude config |
 | *"Not signed in"* or *"no project open"* | Run `npm run login`, sign in, open a Flow project, leave the window open |
 | A clip generated but no file arrived | The media is still in Flow. `flow_download` pulls it back for nothing. Never re-generate and pay twice |
