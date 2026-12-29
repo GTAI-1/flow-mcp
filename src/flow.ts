@@ -16,8 +16,8 @@ export interface FlowState {
   hint?: string;
 }
 
-const IMAGE_TIMEOUT_MS = 3 * 60_000;
-const VIDEO_TIMEOUT_MS = 12 * 60_000;
+const IMAGE_TIMEOUT_MS = 6 * 60_000;
+const VIDEO_TIMEOUT_MS = 25 * 60_000;
 const FAILURE_TEXT = /failed|couldn.t|unable/i;
 
 const pause = (page: Page, ms: number) => page.waitForTimeout(ms);
@@ -304,14 +304,35 @@ const ASSET_PREFIX = "asset:";
 // Waits for THIS upload by its own name until Flow has finished processing it (its picture carries a media id), so
 // a half-processed upload can never be taken for the next generation's result.
 async function waitForUpload(page: Page, name: string, timeoutMs: number): Promise<void> {
-  const tile = page.locator(`flow-grid-tile-container[aria-label="${name.replace(/"/g, '\\"')}"]:has([data-media-id])`);
-  await tile
-    .first()
-    .waitFor({ state: "attached", timeout: timeoutMs })
-    .catch(() => {
-      throw new Error(`Flow did not finish processing the upload "${name}" within ${Math.round(timeoutMs / 1000)}s.`);
-    });
-  await pause(page, 1000);
+  const baseName = name.replace(/\.[^.]+$/, "");
+  const isVideo = /\.(mp4|mov|webm|m4v)$/i.test(name);
+  console.error(`[flow-mcp] waitForUpload START: name="${name}", isVideo=${isVideo}, baseName="${baseName}"`);
+  const selector = `flow-grid-tile-container[aria-label*="${baseName}"]`;
+  const tile = page.locator(selector).first();
+  await tile.waitFor({ state: "attached", timeout: timeoutMs }).catch((e) => {
+    console.error(`[flow-mcp] waitForUpload TILE NOT FOUND: ${e.message}`);
+    throw new Error(`Flow did not find the upload tile "${name}" within ${Math.round(timeoutMs / 1000)}s.`);
+  });
+  console.error(`[flow-mcp] waitForUpload tile attached! Polling for ready state...`);
+
+  const deadline = Date.now() + timeoutMs;
+  let iter = 0;
+  while (Date.now() < deadline) {
+    iter++;
+    const text = await tile.innerText().catch(() => "");
+    const hasThumb = (await tile.locator("img.thumbnail[src*='http'], [data-media-id]").count().catch(() => 0)) > 0;
+    const notUploading = !/uploading/i.test(text);
+    if (iter % 3 === 1) {
+      console.error(`[flow-mcp] waitForUpload poll #${iter}: text="${text.replace(/\s+/g, ' ')}", hasThumb=${hasThumb}, notUploading=${notUploading}`);
+    }
+
+    if (isVideo ? (notUploading && hasThumb) : (notUploading && (hasThumb || (await tile.locator("img").count().catch(() => 0)) > 0))) {
+      console.error(`[flow-mcp] waitForUpload DONE for ${name} after ${iter} polls`);
+      break;
+    }
+    await pause(page, 1000);
+  }
+  await pause(page, 1500);
 }
 
 // Uploads under a unique filename so the asset can be picked unambiguously afterwards.
@@ -319,68 +340,185 @@ async function waitForUpload(page: Page, name: string, timeoutMs: number): Promi
 async function uploadAsset(page: Page, job: Job, file: string, label: string): Promise<string> {
   if (file.startsWith(ASSET_PREFIX)) return file.slice(ASSET_PREFIX.length).trim();
   if (!existsSync(file)) throw new Error(`File not found: ${file}`);
+  const isVideo = /\.(mp4|mov|webm|m4v)$/i.test(file);
   const name = `fm-${job.id}-${label}${extname(file).toLowerCase()}`;
   const staged = join(mkdtempSync(join(tmpdir(), "flow-mcp-")), name);
   copyFileSync(file, staged);
   await scrollToTop(page);
   await page.getByRole("button", { name: "Add media menu" }).click();
-  const chooser = page.waitForEvent("filechooser", { timeout: 10_000 });
+  const chooser = page.waitForEvent("filechooser", { timeout: 20_000 });
   await page.getByRole("menuitem", { name: "Upload", exact: true }).click();
   await (await chooser).setFiles(staged);
-  await waitForUpload(page, name, 90_000);
+  if (isVideo) {
+    try {
+      const agreeBtn = page.getByRole("button", { name: /I agree/i });
+      if (await agreeBtn.first().waitFor({ state: "visible", timeout: 4000 }).then(() => true, () => false)) {
+        const doNotShow = page.getByRole("button", { name: /do not show again/i });
+        if (await doNotShow.isVisible().catch(() => false)) {
+          await doNotShow.click();
+        } else {
+          await agreeBtn.first().click();
+        }
+        await pause(page, 500);
+      }
+    } catch {
+      // dialog was not shown or already accepted
+    }
+  }
+  await waitForUpload(page, name, isVideo ? 300_000 : 180_000);
   return name;
 }
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Options read "<name>", "<name> Image|Video|Avatar" or "<voice> <description>", so match on the leading name.
-const optionByName = (list: Locator, name: string) =>
-  list.getByRole("option", { name: new RegExp(`^${escapeRe(name)}`, "i") }).first();
+const optionByName = (list: Locator, name: string) => {
+  const base = name.replace(/\.[^.]+$/, "");
+  const pattern = new RegExp(`(${escapeRe(name)}|${escapeRe(base)})`, "i");
+  return list.getByRole("option", { name: pattern }).first();
+};
 
 // The frame pickers attach on click; the ingredients picker only previews and needs "Add to prompt".
 // Option names are "<asset name>" or "<asset name> Image|Video", so match on the prefix.
-export async function attachAsset(page: Page, opener: Locator, assetName: string): Promise<void> {
+export async function attachAsset(page: Page, opener: Locator, assetName: string, preferTab?: string): Promise<void> {
+  const baseName = assetName.replace(/\.[^.]+$/, "");
+  const isVideo = /\.(mp4|mov|webm|m4v)$/i.test(assetName) || preferTab === "Videos" || /vid\d+/i.test(assetName);
+  console.error(`[flow-mcp] attachAsset START: assetName="${assetName}", isVideo=${isVideo}, preferTab="${preferTab}"`);
+
+  const getTopLevelChips = async () => page.evaluate(() => {
+    const box = document.querySelector(".base-prompt-box");
+    if (!box) return 0;
+    const all = box.querySelectorAll("flow-ingredient-chip, flow-video-ingredient-chip");
+    return Array.from(all).filter((el) => !el.parentElement?.closest("flow-ingredient-chip, flow-video-ingredient-chip")).length;
+  });
+
+  const openerText = (await opener.getAttribute("aria-label").catch(() => "")) || "";
+  const isIngredient = /ingredient/i.test(openerText);
+  const initialChips = isIngredient ? await getTopLevelChips() : 0;
+  console.error(`[flow-mcp] attachAsset: initialChips=${initialChips}, isIngredient=${isIngredient}`);
+
   const list = page.getByRole("listbox", { name: "Asset list" });
-  const all = page.getByRole("tab", { name: "All", exact: true });
+  const all = page.getByRole("tab", { name: /All/i });
   const shows = (l: Locator, ms: number) => l.waitFor({ state: "visible", timeout: ms }).then(() => true, () => false);
-  // Twice on 2026-10-09 (a character, then an uploaded still) the click on the opener produced no picker at all, and
-  // the job died waiting for it. It never reproduced when replayed, so it was something transient in the way - most
-  // likely the upload menu still closing. Like the settings popover, the picker gets three tries, with Escape in
-  // between to clear whatever caught the click. The Start/End frame pickers have no tabs, hence list OR All tab.
-  let opened = false;
-  for (let attempt = 0; attempt < 3 && !opened; attempt++) {
-    if (attempt) {
-      await page.keyboard.press("Escape");
+
+  const openPicker = async () => {
+    let opened = false;
+    for (let attempt = 0; attempt < 3 && !opened; attempt++) {
+      if (attempt) {
+        await page.keyboard.press("Escape");
+        await pause(page, 800);
+      }
+      await opener.click();
+      opened = await Promise.race([shows(list, 8000), shows(all, 8000)]);
+    }
+    if (!opened) throw new Error(`Flow's media picker did not open (three tries) while attaching "${assetName}". Nothing was generated.`);
+    if (preferTab) {
+      const pt = page.getByRole("tab", { name: new RegExp(preferTab, "i") });
+      if (await pt.isVisible().catch(() => false)) {
+        await pt.click();
+        await pause(page, 800);
+      }
+    } else if ((await all.isVisible().catch(() => false)) && (await all.getAttribute("aria-selected")) !== "true") {
+      await all.click();
       await pause(page, 800);
     }
-    await opener.click();
-    opened = await Promise.race([shows(list, 5000), shows(all, 5000)]);
-  }
-  if (!opened) throw new Error(`Flow's media picker did not open (three tries) while attaching "${assetName}". Nothing was generated.`);
-  // The picker reopens on whichever tab was used last (Characters, after a character), so start from All each time.
-  if ((await all.isVisible().catch(() => false)) && (await all.getAttribute("aria-selected")) !== "true") {
-    await all.click();
-    await pause(page, 1000);
-  }
-  await list.waitFor({ state: "visible", timeout: 10_000 });
+    await list.waitFor({ state: "visible", timeout: 20_000 });
+  };
+
+  await openPicker();
+
   let option = optionByName(list, assetName);
-  // Voices, characters and avatars live behind their own tabs, so look there when "All" does not have it.
   if (!(await option.isVisible().catch(() => false))) {
-    for (const tab of ["Voices", "Characters", "Avatars", "Uploads"]) {
-      const t = page.getByRole("tab", { name: tab, exact: true });
+    console.error(`[flow-mcp] attachAsset: option not visible initially in ${preferTab}, searching candidate tabs...`);
+    const tabCandidates = isVideo
+      ? ["Videos", "Uploads", "All"]
+      : ["Images", "Uploads", "All"];
+    for (const tab of tabCandidates) {
+      const t = page.getByRole("tab", { name: new RegExp(tab, "i") });
       if (!(await t.isVisible().catch(() => false))) continue;
       await t.click();
-      await pause(page, 1200);
+      await pause(page, 1000);
       option = optionByName(list, assetName);
-      if (await option.isVisible().catch(() => false)) break;
+      if (await option.isVisible().catch(() => false)) {
+        console.error(`[flow-mcp] attachAsset: found option in tab "${tab}"`);
+        break;
+      }
     }
   }
-  await option.waitFor({ state: "visible", timeout: 10_000 });
+  await option.waitFor({ state: "visible", timeout: 30_000 });
+
+  // Poll until the option is ready
+  const deadline = Date.now() + 120_000;
+  let pollIter = 0;
+  while (Date.now() < deadline) {
+    pollIter++;
+    const text = (await option.innerText().catch(() => "")).trim();
+    const hasThumb = (await option.locator("img.asset-thumbnail-image[src*='http']").count().catch(() => 0)) > 0;
+    const notUploading = text.length > 0 && !/uploading/i.test(text);
+
+    if (pollIter % 3 === 1) {
+      console.error(`[flow-mcp] attachAsset poll #${pollIter}: text="${text.replace(/\s+/g, ' ')}", hasThumb=${hasThumb}, notUploading=${notUploading}`);
+    }
+
+    if (isVideo ? (notUploading && hasThumb) : notUploading) {
+      console.error(`[flow-mcp] attachAsset ready! text="${text.replace(/\s+/g, ' ')}", hasThumb=${hasThumb}`);
+      break;
+    }
+    await pause(page, 1000);
+    option = optionByName(list, assetName);
+  }
+  await pause(page, 800);
+
+  // Click the option
+  console.error(`[flow-mcp] attachAsset: clicking option...`);
   await option.click();
-  const add = page.getByRole("button", { name: "Add to prompt", exact: true });
-  if (await add.waitFor({ state: "visible", timeout: 1500 }).then(() => true, () => false)) await add.click().catch(() => {});
-  await list.waitFor({ state: "hidden", timeout: 10_000 });
-  await pause(page, 500);
+  const add = page.getByRole("button", { name: /Add to prompt/i });
+  if (await add.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false)) {
+    console.error(`[flow-mcp] attachAsset: clicking "Add to prompt" button...`);
+    await add.click().catch(() => {});
+    await pause(page, 500);
+  }
+
+  // Close the media picker popover
+  await page.keyboard.press("Escape");
+  await pause(page, 600);
+
+  // If this was an ingredient, verify that chip count increased; retry click if swallowed
+  if (isIngredient) {
+    const checkDeadline = Date.now() + 15_000;
+    while (Date.now() < checkDeadline) {
+      const currentChips = await getTopLevelChips();
+      if (currentChips > initialChips) break;
+      await pause(page, 1000);
+    }
+    let finalChips = await getTopLevelChips();
+    console.error(`[flow-mcp] attachAsset: chips after first click: ${finalChips} (was ${initialChips})`);
+
+    if (finalChips <= initialChips) {
+      console.error(`[flow-mcp] attachAsset: chip did not attach! Retrying...`);
+      for (let retry = 0; retry < 3 && finalChips <= initialChips; retry++) {
+        await openPicker();
+        option = optionByName(list, assetName);
+        if (await option.isVisible().catch(() => false)) {
+          for (let p = 0; p < 15; p++) {
+            if ((await option.locator("img.asset-thumbnail-image[src*='http']").count().catch(() => 0)) > 0) break;
+            await pause(page, 1000);
+          }
+          await option.click();
+          const addRetry = page.getByRole("button", { name: /Add to prompt/i });
+          if (await addRetry.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false)) {
+            await addRetry.click().catch(() => {});
+            await pause(page, 500);
+          }
+          await page.keyboard.press("Escape");
+          await pause(page, 800);
+        }
+        finalChips = await getTopLevelChips();
+        console.error(`[flow-mcp] attachAsset retry #${retry + 1} chips: ${finalChips}`);
+      }
+    }
+  }
+  console.error(`[flow-mcp] attachAsset FINISHED for ${assetName}`);
 }
 
 async function typePrompt(page: Page, prompt: string): Promise<void> {
@@ -625,7 +763,7 @@ export async function runGeneration(job: Job): Promise<string[]> {
   const s = job.params;
 
   await ensureProjectGrid(page);
-  const agent = page.getByRole("button", { name: "Agent", exact: true });
+  const agent = page.getByRole("button", { name: /^(Flow )?Agent$/ });
   if ((await agent.getAttribute("aria-pressed")) === "true") await agent.click();
   const clear = page.getByRole("button", { name: "Clear prompt" });
   if (await clear.isVisible().catch(() => false)) await clear.click();
@@ -646,20 +784,65 @@ export async function runGeneration(job: Job): Promise<string[]> {
   // Flow's composer offers Frames OR Ingredients, never both: a clip with first/last frames cannot also carry
   // reference images. The frames already pin the look, so the references are dropped and the job says so.
   const framesMode = s.type === "video" && Boolean(s.first_frame || s.last_frame);
-  if (framesMode && s.reference_images?.length) {
-    job.note = [job.note, `first/last frames were set, so ${s.reference_images.length} reference image(s) were skipped — Flow allows one or the other.`]
+  const refVideos = s.reference_videos ?? (s.reference_video ? [s.reference_video] : []);
+  if (framesMode && (s.reference_images?.length || refVideos.length)) {
+    const dropped: string[] = [];
+    if (s.reference_images?.length) dropped.push(`${s.reference_images.length} reference image(s)`);
+    if (refVideos.length) dropped.push(`${refVideos.length} reference video(s)`);
+    job.note = [job.note, `first/last frames were set, so ${dropped.join(" and ")} were skipped — Flow allows one or the other.`]
       .filter(Boolean)
-      .join(" · ");
+      .join(" — ");
     s.reference_images = [];
+    refVideos.length = 0;
   }
+  const ingredientOpener = page.getByRole("button", { name: "Add ingredients to the prompt box" });
   for (const [i, ref] of (s.reference_images ?? []).entries()) {
     const name = await uploadAsset(page, job, ref, `ref${i + 1}`);
-    await attachAsset(page, page.getByRole("button", { name: "Add ingredients to the prompt box" }), name);
+    await attachAsset(page, ingredientOpener, name, "Images");
   }
-  const wanted = (s.reference_images ?? []).length;
+  for (const [i, vref] of refVideos.entries()) {
+    const name = await uploadAsset(page, job, vref, `vid${i + 1}`);
+    await attachAsset(page, ingredientOpener, name, "Videos");
+  }
+  const wanted = (s.reference_images ?? []).length + refVideos.length;
+  console.error(`[flow-mcp] runGeneration: wanted ingredients = ${wanted}`);
   if (wanted) {
-    const attached = await page.getByRole("button", { name: "Ingredient" }).count();
-    if (attached < wanted) throw new Error(`Only ${attached} of ${wanted} reference image(s) attached in Flow; nothing was generated.`);
+    const getTopLevelChips = async () => page.evaluate(() => {
+      const box = document.querySelector(".base-prompt-box");
+      if (!box) return 0;
+      const all = box.querySelectorAll("flow-ingredient-chip, flow-video-ingredient-chip");
+      return Array.from(all).filter((el) => !el.parentElement?.closest("flow-ingredient-chip, flow-video-ingredient-chip")).length;
+    });
+
+    let attached = await getTopLevelChips();
+    console.error(`[flow-mcp] runGeneration: initial verified attached chips = ${attached} of ${wanted}`);
+
+    // Self-healing: if any ingredient was missed, clear and re-attach all already-uploaded assets
+    if (attached < wanted) {
+      console.error(`[flow-mcp] runGeneration: Self-healing triggered! attached=${attached} < wanted=${wanted}`);
+      for (let retry = 0; retry < 3 && attached < wanted; retry++) {
+        console.error(`[flow-mcp] runGeneration self-healing pass #${retry + 1}...`);
+        await pause(page, 2000);
+        const clearBtn = page.getByRole("button", { name: "Clear prompt" });
+        if (await clearBtn.isVisible().catch(() => false)) await clearBtn.click();
+        await pause(page, 1000);
+        for (const [i, ref] of (s.reference_images ?? []).entries()) {
+          const name = `fm-${job.id}-ref${i + 1}`;
+          await attachAsset(page, ingredientOpener, name, "Images");
+        }
+        for (const [i, vref] of refVideos.entries()) {
+          const name = `fm-${job.id}-vid${i + 1}`;
+          await attachAsset(page, ingredientOpener, name, "Videos");
+        }
+        attached = await getTopLevelChips();
+        console.error(`[flow-mcp] runGeneration self-healing pass #${retry + 1} attached: ${attached}`);
+      }
+    }
+    if (attached < wanted) {
+      console.error(`[flow-mcp] runGeneration ERROR: Only ${attached} of ${wanted} reference ingredient(s) attached!`);
+      throw new Error(`Only ${attached} of ${wanted} reference ingredient(s) attached in Flow; nothing was generated.`);
+    }
+    console.error(`[flow-mcp] runGeneration: ALL ${wanted} ingredients successfully attached!`);
   }
 
   await typePrompt(page, s.prompt);
@@ -1117,7 +1300,7 @@ export async function runEdit(job: Job): Promise<string[]> {
 // mode on then breaks the NEXT job, which expects the plain composer - a free character build failed that way. So this
 // confirms the toggle actually landed rather than assuming the click worked.
 async function setAgentMode(page: Page, on: boolean): Promise<void> {
-  const agent = page.getByRole("button", { name: "Agent", exact: true });
+  const agent = page.getByRole("button", { name: /^(Flow )?Agent$/ });
   for (let attempt = 0; attempt < 3; attempt++) {
     if (((await agent.getAttribute("aria-pressed").catch(() => null)) === "true") === on) return;
     await agent.click({ timeout: 8000 }).catch(() => {});

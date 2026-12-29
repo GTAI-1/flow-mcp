@@ -14,6 +14,8 @@ export interface SceneParams {
   first_frame?: string;
   last_frame?: string;
   reference_images?: string[];
+  reference_video?: string;
+  reference_videos?: string[];
   chain_from?: string;
   reference_from?: string;
   edit_asset?: string;

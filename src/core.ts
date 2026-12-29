@@ -36,6 +36,15 @@ const sceneSchema = z.object({
     .describe(
       "Reference media: absolute image paths, or 'asset:<title>' for media or characters already in the Flow project. Flow's COMPOSER takes references OR first/last frames on a video scene, never both, so with frames set these are skipped and the job says so. Flow itself can do both via agent mode (save the last frame, Animate it, then add the character).",
     ),
+  reference_video: z
+    .string()
+    .optional()
+    .describe("Absolute path to a local reference video for motion transfer (or 'asset:<title>')."),
+  reference_videos: z
+    .array(z.string())
+    .max(3)
+    .optional()
+    .describe("Absolute path to a local reference video for motion transfer (or 'asset:<title>')."),
   download_quality: z.enum(["original", "upscaled"]).optional().describe("'upscaled' fetches 1080p video / 2K image (free, slower). Default original."),
   retries: z.number().int().min(0).max(3).default(1).describe("Automatic retries when Flow itself reports the generation failed."),
   technique: z.string().optional().describe("Id from flow_techniques (e.g. 'orbit-360'); its exact phrase is appended to the prompt. One per scene."),
@@ -297,9 +306,11 @@ export class LocalCore implements Core {
       const inherit = reference_previous
         ? " Match the previous image exactly for the subject's appearance, colour palette, lighting and rendering style; this is the same scene a moment later."
         : "";
+      const refVideos = scene.reference_videos ?? (scene.reference_video ? [scene.reference_video] : undefined);
       jobs.push(
         this.queue.add({
           ...scene,
+          reference_videos: refVideos,
           prompt: `${scene.prompt.trim().replace(/\.?$/, ".")}${phrase ? ` ${phrase}` : ""}${lock}${inherit}`,
           chain_from: chain_previous ? jobs[i - 1].id : undefined,
           reference_from: reference_previous ? jobs[i - 1].id : undefined,
