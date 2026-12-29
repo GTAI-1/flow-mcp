@@ -262,6 +262,31 @@ async function pickRadio(page: Page, name: string | RegExp): Promise<void> {
   }
 }
 
+// Flow's 2026 image composer & Image defaults sub-panel moved aspect ratios from radios into a dropdown
+// (e.g. "Aspect ratio: 16:9" opening items like "1:1 Profile", "4:3 TV", "16:9 Widescreen"). Video mode still uses radios.
+async function pickAspectRatio(page: Page, ratio: string): Promise<void> {
+  const trigger = page.getByRole("button", { name: /^Aspect ratio:/i }).first();
+  if (await trigger.isVisible().catch(() => false)) {
+    const escaped = ratio.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const currentLabel = ((await trigger.getAttribute("aria-label").catch(() => null)) ?? (await trigger.innerText().catch(() => ""))).replace(/\s+/g, " ").trim();
+    if (new RegExp(`(^|\\s|:)${escaped}(\\s|$)`).test(currentLabel)) return;
+    await trigger.click();
+    const items = page.locator('[role="menuitem"], [role="option"], [role="menuitemradio"]').locator("visible=true");
+    await items.first().waitFor({ state: "visible", timeout: 5000 });
+    const pattern = new RegExp(`^${escaped}(\\b|\\s|$)`);
+    const target = items.filter({ hasText: pattern }).first();
+    if (!(await target.isVisible().catch(() => false))) {
+      const names = (await items.allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
+      await page.keyboard.press("Escape");
+      throw new Error(`Aspect ratio "${ratio}" not found in Flow dropdown. Available: ${names.join(", ")}`);
+    }
+    await target.click();
+    await pause(page, 500);
+    return;
+  }
+  await pickRadio(page, ratio);
+}
+
 async function pickModel(page: Page, model: string): Promise<void> {
   const button = page.getByRole("button", { name: "Select model family" });
   if ((await button.innerText()).toLowerCase().includes(model.toLowerCase())) return;
@@ -285,7 +310,7 @@ async function applySettings(page: Page, job: Job): Promise<number> {
   await openSettings(page);
   await pickRadio(page, s.type === "image" ? "Image" : "Video");
   if (s.type === "video") await pickRadio(page, framesMode ? "Frames" : "Ingredients");
-  if (s.aspect_ratio) await pickRadio(page, s.aspect_ratio);
+  if (s.aspect_ratio) await pickAspectRatio(page, s.aspect_ratio);
   if (s.model) await pickModel(page, s.model);
   if (s.type === "video" && s.resolution) await pickRadio(page, new RegExp(`^${s.resolution}`));
   if (s.type === "video" && s.duration) await pickRadio(page, `${s.duration}s`);
@@ -675,7 +700,7 @@ async function renameTile(page: Page, tile: Locator, title: string): Promise<boo
     const more = tile.getByRole("button", { name: "More options" });
     if (!(await more.isVisible({ timeout: 3000 }).catch(() => false))) return false;
     await more.click();
-    const rename = page.getByRole("menuitem", { name: "Rename", exact: true });
+    const rename = page.getByRole("menuitem", { name: /\bRename$/i }).first();
     if (!(await rename.isVisible({ timeout: 4000 }).catch(() => false))) {
       await page.keyboard.press("Escape");
       return false;
@@ -707,7 +732,7 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
       const more = tile.getByRole("button", { name: "More options" });
       if (await more.isVisible({ timeout: 3000 }).catch(() => false)) await more.click();
       else await tile.click({ button: "right" });
-      const download = page.getByRole("menuitem", { name: "Download", exact: true });
+      const download = page.getByRole("menuitem", { name: /\bDownload$/i }).first();
       if (!(await download.isVisible({ timeout: 8000 }).catch(() => false))) {
         // Saying what Flow actually offered turns "locator timed out" into something that explains itself next time.
         const items = await page.locator('[role="menuitem"]').evaluateAll((ms) => ms.map((m) => (m.textContent ?? "").replace(/\s+/g, " ").trim()));
@@ -1312,17 +1337,39 @@ async function setAgentMode(page: Page, on: boolean): Promise<void> {
 }
 
 // "Never" lets the agent generate without asking; it is switched back to "Always" as soon as the batch ends.
+// Supports both Flow's 2026 "Agent settings" button + "Image defaults" sub-panel and the legacy inline dialog.
 async function setAgentSettings(page: Page, confirm: "Always" | "Never", imageAspect?: string): Promise<void> {
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const agentSettingsBtn = page.getByRole("button", { name: "Agent settings", exact: true }).first();
+  if (await agentSettingsBtn.isVisible().catch(() => false)) {
+    await agentSettingsBtn.click();
+  } else {
+    await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+  }
   await page.getByRole("heading", { name: "Agent settings" }).waitFor({ state: "visible", timeout: 8000 });
-  await page.getByRole("radio", { name: new RegExp(`^${confirm}`) }).click();
+  await page.getByRole("radio", { name: new RegExp(`^${confirm}`) }).first().click();
   if (imageAspect) {
-    await page.getByRole("radio", { name: imageAspect, exact: true }).first().click();
-    await page.getByRole("radio", { name: "x1", exact: true }).first().click();
+    const imgDefaultsBtn = page.getByRole("button", { name: /Image defaults/i }).first();
+    if (await imgDefaultsBtn.isVisible().catch(() => false)) {
+      await imgDefaultsBtn.click();
+      await page.getByRole("heading", { name: "Image defaults" }).waitFor({ state: "visible", timeout: 5000 });
+      await pickAspectRatio(page, imageAspect);
+      await pickRadio(page, "x1");
+      await pause(page, 300);
+      await page.getByRole("button", { name: "Back", exact: true }).first().click();
+      await page.getByRole("heading", { name: "Agent settings" }).waitFor({ state: "visible", timeout: 5000 });
+    } else {
+      await pickAspectRatio(page, imageAspect);
+      await pickRadio(page, "x1");
+    }
   }
   await pause(page, 300);
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await pause(page, 1200);
+  const saveBtn = page.getByRole("button", { name: "Save", exact: true }).first();
+  if (await saveBtn.isVisible().catch(() => false)) {
+    await saveBtn.click();
+  } else {
+    await page.getByRole("button", { name: "Back", exact: true }).first().click();
+  }
+  await pause(page, 1000);
 }
 
 // "Reuse prompt" on an agent-made tile opens the agent's session panel, which hides the normal composer.

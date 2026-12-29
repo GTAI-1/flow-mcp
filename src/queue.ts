@@ -9,7 +9,7 @@ export interface SceneParams {
   duration?: 4 | 6 | 8 | 10;
   resolution?: "360p" | "720p";
   model?: string;
-  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
+  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "3:2" | "2:3" | "4:5" | "5:4" | "21:9";
   variants?: number;
   first_frame?: string;
   last_frame?: string;
