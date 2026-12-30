@@ -918,3 +918,29 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
 - "MCP NOT FOUND IN THIS HTTP" (a viewer, 2026-12-28): there is no HTTP transport; the server is stdio only and 8787 is the
   panel. The guides now say so. `@flow-mcp/cli` on npm (ByteLand) is a different product; issues that mention
   `unsupported_front_end` or version 2.x are about that one.
+- EDIT THE USER'S OWN VIDEO (mapped and run live 2026-12-29, agent-first layout, 12 credits with the user's OK). `flow_edit`
+  takes `video` (own file, `from`/`to`), `background`, `reference_images` (max 7 + background; Flow took 8) and `max_credits`.
+  1. UPLOAD: the same upload button takes .mp4 .m4v .mov .3gp .avi, then opens `flow-upload-consent-dialog` "Rights to use this
+     video" (Cancel | I agree, do not show again | I agree). That is the account owner's statement: the tool never presses it.
+     It shows the tab, sets job.progress "Waiting for you ...", waits 3 min, then cancels with a plain error. For the test the
+     user allowed one press, for that upload only. "I agree" has the focus when it opens, so it is blurred first (a stray
+     Enter must not agree). Since 2026-12-29 this account no longer gets the question ("do not show again" was pressed in the
+     Flow window, not by the tool); the waiting and cancelling were checked on a stand-in page.
+  2. The tile reads "0%", "Processing..." (38 s for 4 s of 720p), its title loses the extension, and it is ready when
+     `flow-pending-tile` is gone and the thumbnail is there; no media id. Files are named clip-<sha256, 8 digits>, so the same
+     video is found again instead of uploaded (and asked about) twice. Not "fm-": pickFresh skips those.
+  3. EDIT BOX = `flow-edit-video-prompt-box` ("Make a direct edit with Omni 1.2 Flash (up to 15s) ..."): own + button (picker
+     without a Videos tab), chips are buttons "Ingredient", no Settings trigger. PRICE: only in the tip while the pointer is on
+     Start generation, `flow-credit-cost-label` link "12 credits" (editQuote). 360p clip 1 a second, 720p 3 (4 s = 12).
+  4. RESULT = a new VERSION in the same clip, not a new tile: panel `flow-editor-history-step-video` (0 = original; the shown
+     one has flow-tile-container.selected; click its picture to go back to it). Each step has its own Download (270p, 720p
+     Original, 1080p, 4K 50 credits). runEdit notes which step shows "NN%", downloads that one and renames nothing; own videos
+     always start from step 0. Rendering took 32 s. The old way (a separate tile) stays as the fallback.
+  5. Result checked at 8 frames a second: same character, action and camera, nothing morphed; the kite in the background
+     picture came along, so use pictures that show only the place.
+  6. SOUND: a silent source came back with a soundtrack (-38 dB mean), so Flow writes its own. `sound: "original"` (default for
+     `video`) puts the source's sound back under the picture (keepSound, picture untouched). Whether Flow keeps speech is not known.
+  NOT run live yet: two edits of one clip in a row, a longer upload, the classic layout.
+- pickFresh (2026-12-29, the idea of PR 61): a new video whose title is already in the grid now counts as new, by finding
+  the old list again below it. Before, such a clip was made and paid for and the job timed out.
+- Panel uploads go straight to disk and take up to 1 GB (were held in memory, 200 MB).

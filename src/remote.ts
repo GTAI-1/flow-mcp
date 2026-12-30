@@ -10,7 +10,7 @@ import { PORT, TOKEN_FILE } from "./server.js";
 // EPERM on a reference under ~/Desktop), while this process can. So files there are copied into HOME_DIR/uploads
 // before the job is handed over, and the owner gets that path instead.
 const PROTECTED = ["Desktop", "Documents", "Downloads"].map((d) => join(homedir(), d));
-const FILE_KEYS = new Set(["first_frame", "last_frame", "reference_images", "image"]);
+const FILE_KEYS = new Set(["first_frame", "last_frame", "reference_images", "image", "video", "background"]);
 
 function handOver(path: string, seen: Map<string, string>): string {
   if (!isAbsolute(path) || !existsSync(path)) return path;
@@ -73,7 +73,7 @@ export class RemoteCore implements Core {
   character = (a: unknown) => call("character", stageFiles(a));
   characters = () => call("characters", {});
   character_edit = (a: unknown) => call("character_edit", a);
-  edit = (a: unknown) => call("edit", a);
+  edit = (a: unknown) => call("edit", stageFiles(a));
   extend = (a: unknown) => call("extend", a);
   trash = (a: unknown) => call("trash", a);
   discard = (a: unknown) => call("discard", a);

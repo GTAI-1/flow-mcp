@@ -1,14 +1,15 @@
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { assemble, voiceTrack } from "./assemble.js";
 import { GEMINI_VOICES, geminiKey, saveGeminiKey, speakWithGemini } from "./gemini.js";
 import { KOKORO_DEFAULT_VOICE, KOKORO_MB, KOKORO_VOICES, kokoroReady, speakWithKokoro } from "./kokoro.js";
-import { extractFirstFrame, extractFrameAt, extractLastFrame } from "./chain.js";
+import { clipSeconds, cutClip, extractFirstFrame, extractFrameAt, extractLastFrame, keepSound } from "./chain.js";
 import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { presenter } from "./presenter.js";
 import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration } from "./flow.js";
+import { HOME_DIR } from "./chrome.js";
 import { JobQueue, type Job } from "./queue.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
@@ -348,11 +349,32 @@ export const shapes = {
   },
   edit: {
     project: z.string().min(1).describe("Local folder for the edited clip."),
-    asset: z.string().min(1).describe("Title (or title prefix) of a video already in the Flow project; see flow_assets."),
-    prompt: z.string().min(1).describe("What to change, e.g. 'change the time of day to golden hour', 'remove the cup', 'make it snow'."),
-    acknowledge_cost: z
-      .literal(true)
-      .describe("Must be true. Flow shows no quote for edits, so max_credits cannot protect you: a 4 s clip cost 20 credits when measured. The real cost is reported on the finished job."),
+    video: z
+      .string()
+      .optional()
+      .describe(
+        "The user's own video: absolute path of an .mp4, .mov, .m4v, .avi or .3gp (up to 1 GB). It is uploaded to the Flow project first; the same video is only uploaded once. Flow edits up to 15 s at a time (10 s on a free account), so give `from` and `to` for anything longer. Give either `video` or `asset`.",
+      ),
+    asset: z.string().min(1).optional().describe("Title (or title prefix) of a video already in the Flow project; see flow_assets. Give either `video` or `asset`."),
+    from: z.number().min(0).optional().describe("With `video`: start of the part to edit, in seconds."),
+    to: z.number().positive().optional().describe("With `video`: end of the part to edit, in seconds."),
+    prompt: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("What to change, e.g. 'change the time of day to golden hour', 'remove the cup', 'make it snow'. Optional when `background` is given. With several reference images, say what each one is for, in order ('the first reference image is her jacket')."),
+    background: z.string().optional().describe("Picture of the new background: absolute path or 'asset:<title>'. Everything behind the people or objects is replaced by this place; they keep their look, movement and timing."),
+    reference_images: z
+      .array(z.string())
+      .max(7)
+      .optional()
+      .describe("Pictures the edit should use (a character, a product, clothes, a style): absolute paths or 'asset:<title>'. The prompt must say what each is for."),
+    max_credits: z.number().int().min(0).default(25).describe("Safety cap. Flow's own price is read first and nothing is generated above this. 0 = quote only. Up to 10 s: 1 credit a second at 360p, 3 at 720p."),
+    sound: z
+      .enum(["original", "flow"])
+      .optional()
+      .describe("With `video`: 'original' (default) keeps the video's own sound, so a person's voice stays theirs; 'flow' uses the soundtrack Flow makes for the edit (rain for added rain, for example)."),
+    acknowledge_cost: z.literal(true).optional().describe("Only for when Flow shows no price: go ahead without one."),
     download_quality: z.enum(["original", "upscaled"]).optional(),
   },
   extend: {
@@ -443,6 +465,38 @@ export const shapes = {
 };
 
 type Args<K extends keyof typeof shapes> = z.infer<z.ZodObject<(typeof shapes)[K]>>;
+
+const EDIT_FILES = [".mp4", ".mov", ".m4v", ".avi", ".3gp"];
+const EDIT_MAX_S = 15;
+
+// The file Flow gets for an edit: the user's video as it is, or the part from `from` to `to` cut out of it here. Flow
+// edits up to 15 s at a time (10 s on a free account), so a longer video without a range is refused before it is sent.
+export async function editSource(video: string, from?: number, to?: number): Promise<string> {
+  if (!existsSync(video)) throw new Error(`File not found: ${video}`);
+  const total = await clipSeconds(video);
+  const cut = from !== undefined || to !== undefined;
+  const start = from ?? 0;
+  const end = Math.min(to ?? total ?? start + EDIT_MAX_S, total ?? Infinity);
+  if (cut && end - start < 0.5) throw new Error(`There is nothing between ${start} s and ${end} s${total ? ` (the video is ${total.toFixed(1)} s long)` : ""}.`);
+  const length = cut ? end - start : total;
+  if (length && length > EDIT_MAX_S + 0.1)
+    throw new Error(`${cut ? "That part" : "This video"} is ${length.toFixed(1)} s long. Flow edits up to ${EDIT_MAX_S} s at a time (10 s on a free account): give \`from\` and \`to\` in seconds.`);
+  if (cut) return cutClip(video, start, end, join(HOME_DIR, "uploads"));
+  const ext = extname(video).toLowerCase();
+  if (!EDIT_FILES.includes(ext)) throw new Error(`Flow takes ${EDIT_FILES.join(", ")} videos, not ${ext || "this file"}.`);
+  return video;
+}
+
+// The words Flow gets. A new background is described the way that keeps the rest of the shot; and, like every other video
+// (the user's rule), an edit must not grow subtitles, unless the change is about text.
+export function editPrompt({ prompt, background }: { prompt?: string; background?: string }): string {
+  const place = background
+    ? "Replace the entire background with the place shown in the first reference image, matching its light and perspective. Keep every person, character and object in front, their look, their movement, their timing and the camera exactly as they are in the video."
+    : "";
+  const change = prompt?.trim().replace(/([^.!?])$/, "$1.") ?? "";
+  const text = /\b(text|caption|subtitle|title|sign|logo|letter|word)s?\b/i.test(change) ? "" : "Do not add subtitles, captions or any other text.";
+  return [place, change, text].filter(Boolean).join(" ");
+}
 
 export const jobView = ({ id, status, params, files, attempts, credits, progress, note, error, failed_scenes }: Job) => ({
   id,
@@ -536,7 +590,15 @@ export class LocalCore implements Core {
     }
     if (job.params.continue_from) return runContinue(job);
     if (job.params.agent_scenes) return runAgentBatch(job);
-    if (job.params.edit_asset) return runEdit(job);
+    if (job.params.edit_asset || job.params.edit_video) {
+      const files = await runEdit(job);
+      // Best effort: the edit is made and paid for, so a sound that cannot be put back must not fail the job.
+      if (job.params.sound_from && files[0]?.endsWith(".mp4")) {
+        const said = await keepSound(files[0], job.params.sound_from).catch((e) => `the original sound could not be put back (${String(e).slice(0, 120)}); this is Flow's own`);
+        if (said) job.note = [job.note, said].filter(Boolean).join(" · ");
+      }
+      return files;
+    }
     if (job.params.extend_asset) return runExtend(job);
     return runGeneration(job);
   });
@@ -753,9 +815,28 @@ export class LocalCore implements Core {
     return { output_dir, jobs: [jobView(job)] };
   }
 
-  async edit({ project, asset, prompt, download_quality }: Args<"edit">) {
-    const output_dir = projectDir(project);
-    const job = this.queue.add({ prompt, type: "video", max_credits: 0, edit_asset: asset, download_quality, output_dir, file_stem: this.nextStem(output_dir, "edit") });
+  // Changes a video with a prompt and pictures: a clip in the Flow project, or the user's own file.
+  async edit(a: Args<"edit">) {
+    const output_dir = projectDir(a.project);
+    if (!a.video === !a.asset) throw new Error("Give either `video` (a file on this computer) or `asset` (the title of a video in the Flow project).");
+    if (!a.prompt && !a.background) throw new Error("Say what to change (`prompt`), or give a picture of the new `background`.");
+    const pictures = [...(a.background ? [a.background] : []), ...(a.reference_images ?? [])];
+    for (const file of pictures) if (!file.startsWith("asset:") && !existsSync(file)) throw new Error(`File not found: ${file}`);
+    const video = a.video ? await editSource(a.video, a.from, a.to) : undefined;
+    if (!video && (a.from !== undefined || a.to !== undefined)) throw new Error("`from` and `to` only work with `video`.");
+    const job = this.queue.add({
+      prompt: editPrompt(a),
+      type: "video",
+      max_credits: a.max_credits,
+      accept_unknown_cost: a.acknowledge_cost,
+      edit_asset: a.asset,
+      edit_video: video,
+      sound_from: video && a.sound !== "flow" ? video : undefined,
+      reference_images: pictures.length ? pictures : undefined,
+      download_quality: a.download_quality,
+      output_dir,
+      file_stem: this.nextStem(output_dir, "edit"),
+    });
     return { output_dir, jobs: [jobView(job)] };
   }
 

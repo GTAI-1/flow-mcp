@@ -1,4 +1,5 @@
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { CDPSession, Locator, Page } from "playwright-core";
@@ -352,6 +353,30 @@ type MediaKind = "image" | "video";
 //   still processing and only gets its final id a moment later, after the "before" snapshot, so it read as new;
 // - a tile of the wrong kind, such as the still that "Save frame" makes on the way to a continuation clip;
 // - a tile still rendering ("NN%").
+export interface GridTile {
+  id?: string;
+  kind: string;
+  label: string;
+  busy: boolean;
+}
+
+// Which tiles of the grid are new since `before` (the ids listed top to bottom at that moment). New tiles are put on
+// top, so when the old list is found again further down, everything above it is new - also a video that carries a title
+// already in the grid. Videos are known by title only, Flow repeats its titles, and an edited clip starts out with its
+// source's own title: such a clip never counted as new and the job timed out after it was made and paid for (reported
+// 2026-12-11). Two new videos can share one title too, so a title may come back twice.
+export function pickFresh(tiles: GridTile[], before: string[], kind?: string): string[] {
+  const known = tiles.filter((t) => t.id);
+  const aligned = (k: number) => known.length - k >= Math.min(before.length, 3) && known.slice(k).every((t, i) => i >= before.length || t.id === before[i]);
+  const extra = known.length - before.length;
+  let added = 0;
+  if (before.length && (!aligned(0) || (extra > 0 && aligned(extra)))) {
+    for (let k = 1; k < known.length && !added; k++) if (aligned(k)) added = k;
+  }
+  const ours = known.filter((t, i) => (i < added || !before.includes(t.id!)) && !t.label.startsWith("fm-") && !t.busy && (!kind || t.kind === kind));
+  return ours.map((t) => t.id!).filter((id, i, all) => id.startsWith("title:") || all.indexOf(id) === i);
+}
+
 export async function freshMedia(page: Page, before: string[], kind?: MediaKind): Promise<string[]> {
   const tiles = await page.evaluate(
     (js) => {
@@ -372,8 +397,7 @@ export async function freshMedia(page: Page, before: string[], kind?: MediaKind)
     },
     TILE_ID_JS,
   );
-  const ours = tiles.filter((t) => t.id && !before.includes(t.id) && !t.label.startsWith("fm-") && !t.busy && (!kind || t.kind === kind));
-  return [...new Set(ours.map((t) => t.id!))];
+  return pickFresh(tiles, before, kind);
 }
 
 async function waitForNewMedia(page: Page, before: string[], count: number, timeoutMs: number, job?: Job, kind?: MediaKind): Promise<string[]> {
@@ -628,14 +652,8 @@ export function stageCopy(file: string, dest: string): void {
   }
 }
 
-// Uploads under a unique filename so the asset can be picked unambiguously afterwards.
-// "asset:<name>" refers to something already in the Flow project (image, video, character) and skips the upload.
-async function uploadAsset(page: Page, job: Job, file: string, label: string): Promise<string> {
-  if (file.startsWith(ASSET_PREFIX)) return file.slice(ASSET_PREFIX.length).trim();
-  if (!existsSync(file)) throw new Error(`File not found: ${file}`);
-  const name = `fm-${job.id}-${label}${extname(file).toLowerCase()}`;
-  const staged = join(mkdtempSync(join(tmpdir(), "flow-mcp-")), name);
-  stageCopy(file, staged);
+// Hands a file to Flow's upload button and gets past Google's rights question, which is the person's to answer.
+async function sendFile(page: Page, job: Job, staged: string): Promise<void> {
   await scrollToTop(page);
   const menu = page.getByRole("button", { name: "Add media menu" });
   const chooser = page.waitForEvent("filechooser", { timeout: 15_000 });
@@ -657,6 +675,47 @@ async function uploadAsset(page: Page, job: Job, file: string, label: string): P
     await page.getByRole("button", { name: "Upload media", exact: true }).click({ timeout: 8000 });
   }
   await (await chooser).setFiles(staged);
+  await waitForConsent(page, job, basename(staged, extname(staged)));
+}
+
+const CONSENT_TIMEOUT_MS = 180_000;
+
+// "Rights to use this video": Cancel | I agree, do not show again | I agree (flow-upload-consent-dialog, mapped
+// 2026-12-29). Agreeing is a statement by the account's owner, so this never presses it: it shows the tab, says in the
+// job's progress what is being waited for, and gives them three minutes.
+export async function waitForConsent(page: Page, job: Job, title: string, timeoutMs = CONSENT_TIMEOUT_MS): Promise<void> {
+  const consent = page.locator("flow-upload-consent-dialog");
+  const tile = page.locator(`flow-grid-tile-container[aria-label^="${title}"]`);
+  // Flow either asks or puts the upload's tile in the grid at once.
+  const until = Date.now() + 4000;
+  while (!(await consent.isVisible().catch(() => false))) {
+    if (Date.now() > until || (await tile.count().catch(() => 0))) return;
+    await pause(page, 200);
+  }
+  // Flow focuses "I agree" when the question opens, and bringing the tab forward can move the person's typing here: an
+  // Enter meant for another window must not agree to anything.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur?.()).catch(() => {});
+  job.progress = 'Waiting for you: in the Flow window, Google asks whether you have the rights to this file. Press "I agree" there to go on.';
+  await page.bringToFront().catch(() => {});
+  const answered = await consent.waitFor({ state: "hidden", timeout: timeoutMs }).then(() => true, () => false);
+  job.progress = undefined;
+  if (answered) return;
+  await consent.getByRole("button", { name: "Cancel", exact: true }).click().catch(() => {});
+  await page.keyboard.press("Escape").catch(() => {});
+  throw new Error(
+    'Google asks whether you have the rights to an uploaded video, and nobody answered within 3 minutes, so the upload was cancelled. Nothing was charged. Start it again and press "I agree" in the Flow window ("I agree, do not show again" stops the question for good).',
+  );
+}
+
+// Uploads under a unique filename so the asset can be picked unambiguously afterwards.
+// "asset:<name>" refers to something already in the Flow project (image, video, character) and skips the upload.
+async function uploadAsset(page: Page, job: Job, file: string, label: string): Promise<string> {
+  if (file.startsWith(ASSET_PREFIX)) return file.slice(ASSET_PREFIX.length).trim();
+  if (!existsSync(file)) throw new Error(`File not found: ${file}`);
+  const name = `fm-${job.id}-${label}${extname(file).toLowerCase()}`;
+  const staged = join(mkdtempSync(join(tmpdir(), "flow-mcp-")), name);
+  stageCopy(file, staged);
+  await sendFile(page, job, staged);
   await waitForUpload(page, name, 90_000);
   // The picker can stay open over the composer after an upload.
   if (await page.getByRole("button", { name: "Upload media", exact: true }).isVisible().catch(() => false)) {
@@ -664,6 +723,50 @@ async function uploadAsset(page: Page, job: Job, file: string, label: string): P
     await pause(page, 600);
   }
   return name;
+}
+
+// The first 8 hex digits of a file's SHA-256: the same video always gets the same name in Flow.
+async function fileHash(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest("hex").slice(0, 8);
+}
+
+// Puts the user's own video into the project and returns its title there. It is named after its content
+// ("clip-e25924df"), so editing the same video again finds the copy already in Flow instead of uploading it (and asking
+// about rights) once more. Not "fm-...": those are skipped when looking for results, and an edit can inherit this title.
+// Watched live 2026-12-29 (4 s, 720p): "0%", then "Processing..." for 38 s; the title loses its extension on the way, and
+// the tile is ready once <flow-pending-tile> is gone and the thumbnail is there. A video tile has no media id.
+async function uploadVideo(page: Page, job: Job, file: string): Promise<string> {
+  if (!existsSync(file)) throw new Error(`File not found: ${file}`);
+  const title = `clip-${await fileHash(file)}`;
+  const isIt = (a: FlowAsset) => a.kind === "video" && a.name === title;
+  if ((await scanGrid(page, (assets) => assets.some(isIt))).some(isIt)) return title;
+  const staged = join(mkdtempSync(join(tmpdir(), "flow-mcp-")), title + extname(file).toLowerCase());
+  stageCopy(file, staged);
+  job.progress = "Uploading your video to Flow";
+  await sendFile(page, job, staged);
+  job.progress = "Flow is processing your video";
+  const tile = page.locator(`flow-grid-tile-container[aria-label^="${title}"]`);
+  const notice = () => page.locator("mat-snack-bar-container").allInnerTexts().then((t) => t.join(" ").replace(/\s+/g, " ").trim(), () => "");
+  if (!(await tile.first().waitFor({ state: "attached", timeout: 30_000 }).then(() => true, () => false))) {
+    const said = await notice();
+    throw new Error(`Flow did not take the video${said ? `: "${said}"` : " (was Cancel pressed?)"}. Nothing was charged.`);
+  }
+  const ready = tile.filter({ has: page.locator('img[alt="Generated video thumbnail"]') }).filter({ hasNot: page.locator("flow-pending-tile") });
+  const failed = tile.locator("flow-error-tile");
+  const deadline = Date.now() + 8 * 60_000;
+  while (!(await ready.count())) {
+    if (await failed.count()) throw new Error(`Flow could not process the video: ${(await failed.first().innerText()).replace(/\s+/g, " ").slice(0, 300)}`);
+    if (Date.now() > deadline) throw new Error("Flow was still processing the video after 8 minutes. Nothing was charged; try again later or with a shorter clip.");
+    await pause(page, 1000);
+  }
+  if (await page.getByRole("button", { name: "Upload media", exact: true }).isVisible().catch(() => false)) {
+    await page.keyboard.press("Escape");
+    await pause(page, 600);
+  }
+  job.progress = undefined;
+  return title;
 }
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1245,6 +1348,25 @@ async function renameTile(page: Page, tile: Locator, title: string): Promise<boo
   }
 }
 
+// Size submenu: "720p Original size" / "1K Original size", or the best upscale that costs nothing extra (4K does).
+async function pickDownloadSize(page: Page, quality: DownloadQuality): Promise<void> {
+  const original = page.getByRole("menuitem", { name: /original/i }).first();
+  if (!(await original.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false))) return;
+  const upscaled = page.locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])').filter({ hasText: /upscaled/i }).first();
+  const wanted = quality === "upscaled" && (await upscaled.isVisible().catch(() => false)) ? upscaled : original;
+  await wanted.click();
+}
+
+async function saveDownload(page: Page, watch: DownloadWatch, targetStem: string, quality: DownloadQuality): Promise<string[]> {
+  // Upscales are rendered on demand, so they can take minutes to appear.
+  const file = await waitForDownloadedFile(page, watch, quality === "upscaled" ? 600_000 : 180_000);
+  const kind = extensionOf(file);
+  if (kind === ".zip") return unpackTakes(file, targetStem);
+  const target = `${targetStem}${kind}`;
+  renameSync(file, target);
+  return [target];
+}
+
 async function downloadTile(page: Page, target: Locator | TileResolver, targetStem: string, quality: DownloadQuality): Promise<string[]> {
   const resolve: TileResolver = typeof target === "function" ? target : async () => target;
   let lastError: unknown;
@@ -1266,23 +1388,8 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
         throw new Error(items.length ? `Flow's tile menu has no Download item. It offered: ${items.join(" | ")}` : "Flow's tile menu did not open.");
       }
       await download.click({ timeout: 10_000 });
-      // Size submenu: "720p Original size" / "1K Original size", or the best upscale the plan allows.
-      const original = page.getByRole("menuitem", { name: /original/i }).first();
-      if (await original.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
-        const upscaled = page.locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])').filter({ hasText: /upscaled/i }).first();
-        const wanted = quality === "upscaled" && (await upscaled.isVisible().catch(() => false)) ? upscaled : original;
-        await wanted.click();
-      }
-      // Upscales are rendered on demand, so they can take minutes to appear.
-      const file = await waitForDownloadedFile(page, watch, quality === "upscaled" ? 600_000 : 180_000);
-      const kind = extensionOf(file);
-      let saved: string[];
-      if (kind === ".zip") saved = unpackTakes(file, targetStem);
-      else {
-        const target = `${targetStem}${kind}`;
-        renameSync(file, target);
-        saved = [target];
-      }
+      await pickDownloadSize(page, quality);
+      const saved = await saveDownload(page, watch, targetStem, quality);
       await page.keyboard.press("Escape");
       await scrollToTop(page);
       return saved;
@@ -1880,66 +1987,182 @@ export async function createCharacter(c: CharacterParams, job?: Job): Promise<{ 
 
 const EDIT_TIMEOUT_MS = 10 * 60_000;
 
-// Video-to-video edit in Flow's edit view ("make it sunset", "remove the cup"). Flow shows no quote here, so the
-// cost is measured from the balance instead (a 4 s Omni clip cost 20 credits). The result is a new tile.
+// Video-to-video edit in Flow's edit view ("make it sunset", "put them in this room"), on a clip in the project or on
+// the user's own video, with reference images attached the way the + button does it. The box is
+// <flow-edit-video-prompt-box> ("Make a direct edit with Omni 1.2 Flash (up to 15s) ..."). It has no settings; the price
+// shows only while the pointer is on Start generation ("Generating will use 6 credits", mapped 2026-12-29), so
+// max_credits is checked there before anything is started.
 export async function runEdit(job: Job): Promise<string[]> {
   const state = await getFlowState();
   if (!state.signedIn || !state.inProject) throw new Error(state.hint);
   const page = await getFlowPage();
   const s = job.params;
-  const title = s.edit_asset!;
 
   await ensureProjectGrid(page);
-  const balance = await readCredits(page).catch(() => undefined);
+  await closeAgentPanel(page);
+  await setAgentMode(page, false);
+  const refs: string[] = [];
+  for (const [i, file] of (s.reference_images ?? []).entries()) refs.push(await uploadAsset(page, job, file, `ref${i + 1}`));
+  const title = s.edit_video ? await uploadVideo(page, job, s.edit_video) : s.edit_asset!;
+
   // New tiles always appear at the top, so the "before" snapshot is taken there, ahead of the search: scrolling
   // back to the top after the scan would unmount the tile we are about to click (the grid is virtualised).
+  await scrollToTop(page);
   const before = await mediaIds(page);
-  const matches = (a: FlowAsset) => a.kind === "video" && a.name.toLowerCase().startsWith(title.toLowerCase());
-  const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
+  const wanted = title.toLowerCase();
+  const exact = (a: FlowAsset) => a.kind === "video" && a.name.toLowerCase() === wanted;
+  const starts = (a: FlowAsset) => a.kind === "video" && a.name.toLowerCase().startsWith(wanted);
+  const all = await scanGrid(page, (assets) => assets.some(exact));
+  const found = all.find(exact) ?? all.find(starts);
   if (!found) throw new Error(`No video whose title starts with "${title}". Use flow_assets to list titles.`);
 
   const tile = tileOf(page, found);
   await tile.scrollIntoViewIfNeeded();
   await tile.click();
   await page.waitForURL(/\/edit\//, { timeout: 20_000 });
-  await pause(page, 2500);
-
-  const box = page.locator(".ProseMirror").last();
-  await box.click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Delete");
+  const own = page.locator("flow-edit-video-prompt-box");
+  await own.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
+  await pause(page, 1500);
+  const panel = (await own.count()) ? own : page.locator("flow-base-prompt-box").last();
+  const box = panel.locator(".ProseMirror");
+  const clear = panel.getByRole("button", { name: "Clear prompt" });
+  const leave = async () => {
+    if (await clear.isVisible().catch(() => false)) await clear.click().catch(() => {});
+    await page.getByRole("button", { name: "Back button to go to previous page" }).click().catch(() => {});
+    await pause(page, 2000);
+  };
+  // Anything that goes wrong before Start generation leaves Flow the way it was found, and has cost nothing.
+  let cost: number;
+  let versions = 0;
+  const start = panel.getByRole("button", { name: "Start generation" });
   const prompt = s.prompt.replace(/\s*\n+\s*/g, " ").trim();
-  await page.keyboard.type(prompt, { delay: 8 });
-  await pause(page, 600);
-  const start = page.getByRole("button", { name: "Start generation" });
-  if (!(await start.isEnabled())) throw new Error("Flow did not accept the edit prompt (Start generation stayed disabled).");
+  try {
+    versions = await showVersions(page);
+    // The user's own file is always edited from the original, not from what an earlier edit made of it.
+    if (s.edit_video && versions > 1) {
+      await versionSteps(page).first().locator("img, video").first().click({ timeout: 8000 });
+      await pause(page, 1500);
+      if (!(await versionSteps(page).first().locator("flow-tile-container.selected").count())) throw new Error("Flow did not go back to the original version of this video.");
+    }
+    if (await clear.isVisible().catch(() => false)) await clear.click();
+    for (const name of refs) await attachAsset(page, panel.getByRole("button", { name: "Add ingredients to the prompt box" }), name);
+    const chips = await panel.getByRole("button", { name: "Ingredient", exact: true }).count();
+    if (chips !== refs.length) throw new Error(`Flow attached ${chips} of ${refs.length} reference images.`);
+    await box.click();
+    await page.keyboard.type(prompt, { delay: 8 });
+    await pause(page, 600);
+    if (!(await start.isEnabled())) throw new Error("Flow did not accept the edit (Start generation stayed disabled). A clip can be edited up to 15 s at a time, 10 s on a free account.");
+    cost = await editQuote(page, start);
+    if (Number.isNaN(cost)) {
+      if (!s.accept_unknown_cost) throw new Error("Flow showed no price for this edit, so max_credits cannot be checked. Pass acknowledge_cost: true to go ahead anyway.");
+    } else if (cost > s.max_credits) throw new Error(`Flow quotes ${cost} credits for this edit, above max_credits=${s.max_credits}. Raise max_credits or edit a shorter part.`);
+  } catch (err) {
+    await leave();
+    throw new Error(`${err instanceof Error ? err.message : String(err)} Nothing was generated.`);
+  }
+  if (!Number.isNaN(cost)) job.credits = cost;
   await start.click();
 
   // Progress shows as "NN% <prompt>" inside the edit view and disappears when the edit is ready.
   const deadline = Date.now() + EDIT_TIMEOUT_MS;
   let seenProgress = false;
+  let made = -1;
   for (;;) {
     await pause(page, 3000);
     const text = await page.locator("main").first().innerText();
     const pct = text.match(/(\d+)%/)?.[0];
     job.progress = pct;
-    if (pct) seenProgress = true;
-    else if (seenProgress) break;
+    if (pct) {
+      seenProgress = true;
+      const at = await versionSteps(page).evaluateAll((els) => els.findIndex((e) => /\d+%/.test((e as HTMLElement).innerText)));
+      if (at >= 0) made = at;
+    } else if (seenProgress) break;
     const failure = text.split("\n").find((l) => FAILURE_TEXT.test(l) && !l.includes(prompt));
     if (!pct && failure && Date.now() > deadline - EDIT_TIMEOUT_MS + 15_000) throw new Error(`Flow reported a failed edit: ${failure.slice(0, 300)}`);
-    if (Date.now() > deadline) throw new Error("Timed out waiting for Flow to finish the edit.");
+    if (Date.now() > deadline) throw new Error("Timed out waiting for Flow to finish the edit. It may still finish and be charged: look for it in Flow before trying again.");
   }
   job.progress = undefined;
+  mkdirSync(s.output_dir, { recursive: true });
+  const back = async () => {
+    await page.getByRole("button", { name: "Back button to go to previous page" }).click();
+    await pause(page, 2500);
+  };
 
-  await page.getByRole("button", { name: "Back button to go to previous page" }).click();
-  await pause(page, 2500);
+  const now = await versionSteps(page).count();
+  if (made >= 0 && now > versions) {
+    const step = versionSteps(page).nth(made);
+    await pause(page, 1500);
+    if (await step.locator("flow-error-tile").count()) {
+      const why = (await step.locator("flow-error-tile").first().innerText()).replace(/\s+/g, " ").slice(0, 300);
+      await back();
+      throw new Error(`Flow reported a failed edit: ${why}`);
+    }
+    const files = await downloadVersion(page, made, join(s.output_dir, s.file_stem), s.download_quality);
+    job.note = `saved in Flow as version ${made + 1} of "${found.name}"`;
+    await back();
+    return files;
+  }
+
+  // Before the versions panel, an edit came out as a separate clip at the top of the grid.
+  await back();
   await ensureProjectGrid(page);
   const fresh = await waitForNewMedia(page, before, 1, 90_000, undefined, "video");
-  mkdirSync(s.output_dir, { recursive: true });
-  const saved = await downloadMedia(page, fresh[0], join(s.output_dir, s.file_stem), s.download_quality);
-  const after = await readCredits(page).catch(() => undefined);
-  if (balance !== undefined && after !== undefined) job.credits = balance - after;
-  return saved;
+  // The result carries its source's title, so it gets a name of its own before anything looks it up by title again.
+  const newTitle = `${basename(s.output_dir)}-${s.file_stem}`;
+  const renamed = await renameTile(page, mediaTile(page, fresh[0]), newTitle).catch(() => false);
+  if (renamed) job.note = `renamed in Flow to ${newTitle}`;
+  const handle = renamed && fresh[0].startsWith("title:") ? `title:${newTitle}` : fresh[0];
+  return downloadMedia(page, handle, join(s.output_dir, s.file_stem), s.download_quality);
+}
+
+// A clip's versions, oldest first: the panel on the right of the edit view. Since Flow's agent-first layout an edit does
+// not make a new clip but a new version in the SAME clip (mapped 2026-12-29: the tile moves to the top of the grid and
+// reads "V2"); each version has its own Download button. The panel can be folded away.
+const versionSteps = (page: Page) => page.locator("flow-editor-history-step-video");
+
+async function showVersions(page: Page): Promise<number> {
+  const show = page.getByRole("button", { name: /show history/i });
+  if (!(await versionSteps(page).count()) && (await show.isVisible().catch(() => false))) {
+    await show.click().catch(() => {});
+    await versionSteps(page).first().waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+  }
+  return versionSteps(page).count();
+}
+
+// Downloads one version from the edit view. `index` counts from 0, the original.
+export async function downloadVersion(page: Page, index: number, targetStem: string, quality: DownloadQuality = "original"): Promise<string[]> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const step = versionSteps(page).nth(index);
+      await hoverTile(page, step.locator("flow-tile-container").first(), 400);
+      const watch = await watchDownloads(page);
+      await step.getByRole("button", { name: "Download", exact: true }).first().click({ timeout: 8000 });
+      await pickDownloadSize(page, quality);
+      return await saveDownload(page, watch, targetStem, quality);
+    } catch (err) {
+      lastError = err;
+      await clearBackdrops(page);
+      await pause(page, 1500);
+    }
+  }
+  throw new Error(`The edit is finished in Flow but its file could not be downloaded (${lastError instanceof Error ? lastError.message.split("\n")[0] : lastError}). It is the newest version of the clip: flow_download fetches it without spending credits again.`);
+}
+
+// The edit box's price, from the tip Flow shows while the pointer rests on Start generation. NaN when there is none.
+async function editQuote(page: Page, start: Locator): Promise<number> {
+  const link = page.locator("flow-credit-cost-label").getByRole("link", { name: QUOTE_LINK });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.mouse.move(5, 5);
+    await pause(page, 400);
+    await start.hover();
+    if (await link.first().waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
+      const n = Number((await link.first().innerText()).replace(/[^\d]/g, ""));
+      await page.mouse.move(5, 5);
+      return n || NaN;
+    }
+  }
+  return NaN;
 }
 
 // Flow's Extend (mapped and run live 2026-11-24): in the clip's scene editor, the `Add clip` button after the timeline

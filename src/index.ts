@@ -180,9 +180,9 @@ server.registerTool(
 server.registerTool(
   "flow_edit",
   {
-    title: "Edit an existing video",
+    title: "Edit a video with a prompt and pictures",
     description:
-      "Video-to-video edit of a clip already in the Flow project (relight, change weather/background, remove or restyle objects) using Flow's edit view. Queued like a generation; use flow_wait for the file. Spends credits without a prior quote (about 20 for a 4 s clip), so ask the user before calling.",
+      "Change a video with Flow's own video editing (Omni Flash): new background, light, weather or time of day, remove, add or restyle something. Works on the user's own video file (`video`, uploaded for them; `from`/`to` pick a part) or on a clip already in the Flow project (`asset`). `background` takes a picture of the new place, `reference_images` pictures of a character, product, clothes or style. The first upload of a video makes Google ask, in the Flow window, whether the user has the rights to it: the user presses \"I agree\" there themselves, and the job waits up to 3 minutes, so tell them to look at the Flow window. Flow's price is read first and max_credits is enforced (up to 10 s: 1 credit a second at 360p, 3 at 720p). Spends credits, so ask the user before calling. Queued; use flow_wait for the file, and look at the result before showing it.",
     inputSchema: shapes.edit,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },

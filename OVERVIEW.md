@@ -75,7 +75,7 @@ Mac is the tested platform. Windows support is new and hasn't been tried on a re
 | **Bulk Storyboard** | Hands up to 50 stills to Flow's own assistant, which draws them all at once in about a minute. Free |
 | **Continue a Shot** | Picks up on the real last frame of a clip you already made, so the two play as one unbroken take and you cannot see the join. This is how you follow someone across a cut without them changing |
 | **Extend a Shot** | Makes a clip you already have longer, 3 to 10 seconds at a time, carrying straight on from where it ends. Do it again and again for one long continuous shot. It reads Flow's price first and stops if it's over your limit. Google needs a paid AI plan for this one |
-| **Restyle Clip** | Takes a clip you already made and changes it: relight it, change the weather, swap a background. Costs about 20 credits, and Flow shows no price beforehand, so this one always asks you first |
+| **Restyle a video** | Takes a video, your own or one you already made, and changes it: put people in another place from a picture, relight it, change the weather, add or remove something. Up to 15 seconds at a time. At 720p it costs 3 credits a second, and the price is checked against your limit before anything is made |
 | **Camera Move Library** | 39 ready-written camera directions: 360° orbit, crash zoom, pull-back reveal, drone fly-through, seamless loop, match cut, logo resolve, and more |
 
 **One rule worth knowing before you use Continue a Shot.** Flow makes you pick one of two things, and it will not do both:
@@ -124,7 +124,7 @@ Eight tabs, in the order you'd use them:
 2. **Frames**: free key stills to lock the look before spending anything
 3. **Shots**: the paid clips, with a credit ceiling you set, and the card that carries on from a clip you already made
 4. **Voice**: record the narration, free. Your saved narrations are listed here, so you can play them back or delete the ones you don't want. This is also where you paste your free Google AI Studio key. It's checked with Google and saved only on your computer, so you never have to put it in a chat
-5. **Restyle**: change a clip you already have
+5. **Restyle**: change a video, your own or one Flow made, with words and pictures
 6. **Cut**: join everything into a finished film. Pick the videos you want, in order (ones you made, or any video you upload), then add a narration and music, and turn the clips' own sound down so the voice sits on top
 7. **Captions**: put the words on screen. Pick a video, the language spoken in it (or let it work that out) and a style, choose where the words sit (bottom, middle, top, or tap the preview to put them exactly where you want), how big they are, normal, capital or lowercase letters, and the highlight colour, and you see the result on a real frame of your video before making it. If the computer misheard a word, fix it in the text and the timing stays right; press Enter wherever you want a new caption to start. The first time you pick a video, it downloads a free speech model by itself, once: 148 MB for English, 574 MB for any other language
 8. **Library**: browse what Flow is holding, pull it back for free, or move things to Flow's Trash

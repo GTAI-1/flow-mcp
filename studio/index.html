@@ -106,7 +106,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--tally)}
 .job video,.job img.out{width:100%;max-height:420px;object-fit:contain;border-radius:12px;background:#000}
 .meter{height:8px;border-radius:9px;background:var(--ink3);overflow:hidden}.meter i{display:block;height:100%;background:var(--tally);transition:width .6s}
 .pacing{font:700 15px var(--mono);color:var(--warn);margin-bottom:10px}
-.empty{color:var(--dim);font-size:16px}
+.empty{overflow-wrap:anywhere;color:var(--dim);font-size:16px}
 .gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-top:10px}
 .gal figure{margin:0;border-radius:10px;overflow:hidden;background:#000;border:2px solid var(--line);cursor:pointer}
 .gal figure:hover{border-color:var(--tally)}
@@ -186,7 +186,7 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
     <button data-tab="frames">Frames<small>still images</small></button>
     <button data-tab="shots">Shots<small>video clips</small></button>
     <button data-tab="narrate">Voice<small>narration</small></button>
-    <button data-tab="restyle">Restyle<small>edit a clip</small></button>
+    <button data-tab="restyle">Restyle<small>edit a video</small></button>
     <button data-tab="cut">Cut<small>assemble film</small></button>
     <button data-tab="captions">Captions<small>words on screen</small></button>
     <button data-tab="library">Library<small>in Flow</small></button>
@@ -317,15 +317,33 @@ audio{width:100%;margin-top:8px;filter:invert(1) hue-rotate(180deg)}
       <section class="panel" data-panel="restyle">
         <div class="step">Optional</div>
         <h2>Restyle</h2>
-        <p class="lede">Change an existing clip without reshooting it: relight it, change the weather or time of day, remove or restyle something. Flow shows no price before an edit, and a 4-second clip cost 20 credits when measured.</p>
+        <p class="lede">Change a video without reshooting it: your own, or a clip Flow made. Put people in another place, relight it, change the weather, add, remove or restyle something. Up to 15 seconds at a time (10 on a free account).</p>
         <div class="card">
           <label class="f">Project folder for the result</label><input type="text" id="e_project" placeholder="MyFilm">
-          <label class="f">Clip to change</label>
-          <div class="rowbtns" style="margin-top:0"><button class="btn small ghost" id="e_load">Load clips from Flow</button></div>
-          <select id="e_asset" style="margin-top:10px"></select>
-          <label class="f">What to change</label><textarea id="e_change" style="min-height:100px" placeholder="Change the time of day to a golden hour sunset with long shadows"></textarea>
-          <div class="rowbtns"><button class="btn" id="e_go">Restyle clip</button></div>
-          <p class="empty" id="e_info" style="margin-top:12px"></p>
+          <label class="f">Video to change</label>
+          <div id="e_video" class="cliplist"></div>
+          <div class="rowbtns" style="margin-top:8px">
+            <button type="button" class="btn small ghost" id="e_up">Upload a video</button>
+            <button type="button" class="btn small ghost" id="e_film">From my films</button>
+            <button type="button" class="btn small ghost" id="e_flow">From Flow</button>
+          </div>
+          <div id="e_part" hidden>
+            <video id="e_play" controls playsinline preload="metadata" style="width:100%;max-height:40vh;border-radius:12px;background:#000;margin-top:10px"></video>
+            <div class="grid2">
+              <div><label class="f" for="e_from">From (seconds)</label><input type="number" id="e_from" min="0" step="0.1" inputmode="decimal" placeholder="0"></div>
+              <div><label class="f" for="e_to">To (seconds)</label><input type="number" id="e_to" min="0" step="0.1" inputmode="decimal" placeholder="end"></div>
+            </div>
+            <p class="empty" id="e_len" style="margin-top:6px"></p>
+            <label class="check" style="margin-top:8px"><input type="checkbox" id="e_sound"> Keep the video's own sound (Flow makes a new soundtrack otherwise)</label>
+          </div>
+          <div class="grid2">
+            <div><label class="f">New background (optional)</label><div class="slots" id="e_bg"></div></div>
+            <div><label class="f">Other pictures (optional)</label><div class="slots" id="e_refs"></div></div>
+          </div>
+          <label class="f" for="e_change">What to change</label><textarea id="e_change" style="min-height:100px" placeholder="Make it golden hour with long shadows. With pictures, say what each one is for: the first picture is her jacket."></textarea>
+          <label class="f" for="e_max">Never spend more than (credits)</label><input type="number" id="e_max" min="1" step="1" inputmode="numeric">
+          <div class="rowbtns"><button class="btn" id="e_go">Restyle video</button></div>
+          <p class="empty" id="e_info" style="margin-top:12px">Flow's own price is read first, and nothing is made above your limit. The first time you upload a video, Google asks in the Flow window whether you have the rights to it: press "I agree" there.</p>
         </div>
       </section>
 
@@ -460,6 +478,7 @@ const DEFAULTS = {
   frames: { project: "MyFilm", aspect: "16:9", variants: 1, engine: "exact", scenes: [blank()] },
   shots: { project: "MyFilm", model: "Omni 1.2 Flash", aspect: "16:9", duration: 8, resolution: "720p", variants: 1, quality: "original", max: 25, scenes: [blank()] },
   narrate: { project: "MyFilm", engine: "kokoro", kokoroVoice: "am_michael", speed: 100, geminiVoice: "Charon", text: "", style: "" },
+  restyle: { project: "MyFilm", video: null, from: "", to: "", bg: null, refs: [], prompt: "", max: 30, sound: true },
   cut: { project: "MyFilm", music: null, voiceover: null, hold: true, clips: [] },
   captions: { video: null, style: "bold", position: "bottom", size: 100, colors: {}, text: "" },
 };
@@ -531,6 +550,9 @@ function slotHtml(kind, i, val, label) {
 function setSlot(kind, idx, val) {
   if (kind === "capvideo") return void setCapVideo(val);
   if (kind === "cast") castImage = val;
+  else if (kind === "editvideo") Object.assign(S.restyle, { video: val, from: "", to: "" });
+  else if (kind === "editbg") S.restyle.bg = val;
+  else if (kind === "editref") val ? (S.restyle.refs[+idx] = val) : S.restyle.refs.splice(+idx, 1);
   else if (kind === "music" || kind === "voiceover") S.cut[kind] = val;
   else if (kind === "clip") { (S.cut.clips ??= []); if (val) S.cut.clips.push(val); }
   else if (kind.startsWith("ref")) { const [, group, i, j] = kind.split(":"); const sc = S[group].scenes[+i]; val ? (sc.refs[+j] = val) : sc.refs.splice(+j, 1); }
@@ -570,7 +592,8 @@ async function openPicker(audioOnly) {
   }
   try {
     if (!LIB.length) LIB = await api("assets");
-    $("#pickList").innerHTML = LIB.map((a, n) => `<button data-n="${n}"><span>${esc(a.name)}</span><em>${a.kind}</em></button>`).join("") || `<p class="empty">Nothing in the project yet.</p>`;
+    const only = pickTarget?.kind === "editvideo" ? "video" : null;
+    $("#pickList").innerHTML = LIB.map((a, n) => (only && a.kind !== only ? "" : `<button data-n="${n}"><span>${esc(a.name)}</span><em>${a.kind}</em></button>`)).join("") || `<p class="empty">Nothing in the project yet.</p>`;
   } catch (err) { $("#pickList").innerHTML = `<p class="empty" style="color:var(--bad)">${esc(err.message)}</p>`; }
 }
 $("#pickList").addEventListener("click", (e) => { const b = e.target.closest("button[data-n]"); if (!b) return; setSlot(pickTarget.kind, pickTarget.i, { asset: LIB[+b.dataset.n].name }); picker.close(); });
@@ -755,21 +778,67 @@ $("#n_out").addEventListener("click", (e) => {
 });
 
 /* ---------- restyle ---------- */
-$("#e_load").onclick = async () => {
-  if (!guard()) return;
-  const b = $("#e_load"); b.disabled = true; b.textContent = "Reading…";
-  try { const vids = await api("assets", { kind: "video" }); $("#e_asset").innerHTML = vids.map((v) => `<option>${esc(v.name)}</option>`).join("") || `<option value="">No clips in the project</option>`; }
-  catch (err) { toast(err.message, true); }
-  b.disabled = false; b.textContent = "Reload clips";
-};
+let editSeconds = 0;
+const EDIT_MAX = 15;
+// Flow's rates: 3 credits a second at 720p up to 10 s, 6 a second after that (1 and 2 at 360p).
+const editCost = (sec) => Math.round(3 * Math.min(sec, 10) + 6 * Math.max(0, sec - 10));
+function editLength() {
+  const e = S.restyle, from = +e.from || 0, to = e.to === "" ? editSeconds : Math.min(+e.to, editSeconds || Infinity);
+  return Math.max(0, to - from);
+}
+function renderRestyle() {
+  const e = S.restyle, v = e.video;
+  $("#e_video").innerHTML = v ? `<div class="cliprow"><b>${v.asset ? "F" : "1"}</b><span title="${esc(v.path ?? v.asset)}">${esc(v.name ?? v.asset)}</span><button type="button" data-clear="editvideo" data-i="0" aria-label="Remove ${esc(v.name ?? v.asset)}">×</button></div>` : "";
+  $("#e_part").hidden = !v?.path;
+  const src = v?.path ? media(v.path) : "";
+  if ($("#e_play").getAttribute("src") !== src) { editSeconds = 0; src ? $("#e_play").setAttribute("src", src) : $("#e_play").removeAttribute("src"); }
+  $("#e_bg").innerHTML = slotHtml("editbg", 0, e.bg, "Picture of the place");
+  $("#e_refs").innerHTML = e.refs.map((r, i) => slotHtml("editref", i, r, "")).join("") + (e.refs.length < 7 ? slotHtml("editref", e.refs.length, null, "Character, product, style") : "");
+  for (const [id, val] of [["e_from", e.from], ["e_to", e.to], ["e_change", e.prompt], ["e_max", e.max]]) if ($("#" + id) !== document.activeElement) $("#" + id).value = val;
+  $("#e_sound").checked = e.sound !== false;
+  editInfo();
+}
+function editInfo() {
+  const sec = editLength(), el = $("#e_len");
+  if (!editSeconds) el.textContent = "";
+  else if (sec > EDIT_MAX + 0.1) el.innerHTML = `<span style="color:var(--bad)">${sec.toFixed(1)} s is too long: pick up to ${EDIT_MAX} seconds of it.</span>`;
+  else el.textContent = `${sec.toFixed(1)} of ${editSeconds.toFixed(1)} s, about ${editCost(sec)} credits`;
+  estimate();
+}
+$("#e_play").addEventListener("loadedmetadata", (ev) => {
+  editSeconds = ev.target.duration || 0;
+  if (editSeconds > EDIT_MAX && S.restyle.to === "") { S.restyle.to = (+S.restyle.from || 0) + 10; save(); }
+  renderRestyle();
+});
+for (const [id, key] of [["e_from", "from"], ["e_to", "to"], ["e_change", "prompt"], ["e_max", "max"], ["e_project", "project"]])
+  $("#" + id).addEventListener("input", (ev) => { S.restyle[key] = ev.target.value; save(); if (key === "from" || key === "to") editInfo(); });
+$("#e_up").onclick = () => { pickTarget = { kind: "editvideo", i: 0 }; $("#file").accept = "video/*"; $("#file").click(); };
+$("#e_sound").onchange = (ev) => { S.restyle.sound = ev.target.checked; save(); };
+$("#e_film").onclick = () => openFilms("restyle");
+$("#e_flow").onclick = () => { if (!guard()) return; pickTarget = { kind: "editvideo", i: 0 }; openPicker(false); };
 $("#e_go").onclick = async () => {
   if (!guard()) return;
-  const asset = $("#e_asset").value, change = $("#e_change").value.trim();
-  if (!asset) return toast("Load and pick a clip first.", true);
-  if (!change) return toast("Describe what to change.", true);
-  if (!confirm("Flow gives no price before an edit. A 4-second clip cost 20 credits when measured. Continue?")) return;
-  try { await api("edit", { project: $("#e_project").value.trim() || "MyFilm", asset, prompt: change, acknowledge_cost: true }); $("#e_info").textContent = "Queued — watch the Monitor."; poll(); }
-  catch (err) { $("#e_info").textContent = err.message; toast(err.message, true); }
+  const e = S.restyle, v = e.video, change = e.prompt.trim(), max = Math.max(1, Math.round(+e.max || 30));
+  if (!v) return toast("Pick a video first.", true);
+  if (!change && !e.bg) return toast("Describe what to change, or add a picture of the new background.", true);
+  if (v.path && editSeconds && editLength() > EDIT_MAX + 0.1) return toast(`Pick up to ${EDIT_MAX} seconds of the video.`, true);
+  const about = v.path && editSeconds ? editCost(editLength()) : 0;
+  if (!confirm(about > max ? `Flow will probably ask about ${about} credits. That is above your limit of ${max}, so nothing would be made. Send it anyway?` : `This spends Flow credits${about ? `: about ${about}` : ""}, never more than ${max}. Continue?`)) return;
+  const ref = (x) => x.path ?? `asset:${x.asset}`, whole = !v.path || (e.from === "" && e.to === "");
+  try {
+    await api("edit", {
+      project: e.project.trim() || "MyFilm",
+      video: v.path, asset: v.path ? undefined : v.asset,
+      from: whole ? undefined : +e.from || 0, to: whole || e.to === "" ? undefined : +e.to,
+      prompt: change || undefined,
+      background: e.bg ? ref(e.bg) : undefined,
+      reference_images: e.refs.length ? e.refs.map(ref) : undefined,
+      sound: v.path ? (e.sound === false ? "flow" : "original") : undefined,
+      max_credits: max,
+    });
+    $("#e_info").textContent = v.path ? 'Queued. Watch the Monitor: if it says it is waiting for you, press "I agree" in the Flow window.' : "Queued — watch the Monitor.";
+    poll();
+  } catch (err) { $("#e_info").textContent = err.message; toast(err.message, true); }
 };
 
 /* ---------- carry on from a clip ---------- */
@@ -839,7 +908,7 @@ async function openFilms(target) {
   } catch (err) { $("#pickList").innerHTML = `<p class="empty" style="color:var(--bad)">${esc(err.message)}</p>`; }
 }
 $("#pickList").addEventListener("click", (e) => { const b = e.target.closest("button[data-audio]"); if (!b || !pickTarget) return; setSlot(pickTarget.kind, pickTarget.i, { path: b.dataset.audio, name: b.dataset.name }); picker.close(); });
-$("#pickList").addEventListener("click", (e) => { const b = e.target.closest("button[data-film]"); if (!b) return; if (filmFor === "captions") { picker.close(); return void setCapVideo({ path: b.dataset.film, name: b.dataset.name }); } (S.cut.clips ??= []).push({ path: b.dataset.film, name: b.dataset.name }); save(); renderClips(); picker.close(); });
+$("#pickList").addEventListener("click", (e) => { const b = e.target.closest("button[data-film]"); if (!b) return; if (filmFor === "restyle") { picker.close(); return void setSlot("editvideo", 0, { path: b.dataset.film, name: b.dataset.name }); } if (filmFor === "captions") { picker.close(); return void setCapVideo({ path: b.dataset.film, name: b.dataset.name }); } (S.cut.clips ??= []).push({ path: b.dataset.film, name: b.dataset.name }); save(); renderClips(); picker.close(); });
 $("#c_vol").oninput = (e) => ($("#c_volOut").textContent = e.target.value + "%");
 $("#c_clipvol").oninput = (e) => ($("#c_clipVolOut").textContent = e.target.value + "%");
 $("#c_hold").onchange = (e) => { S.cut.hold = e.target.checked; save(); };
@@ -1062,8 +1131,8 @@ function estimate() {
     btn.disabled = busy || !ready.length;
   } else {
     const narrateCost = "Free";
-    $("#estNum").textContent = { cast: "Free", narrate: narrateCost, restyle: "≈ 20 credits", cut: "Free", library: "Free" }[tab] ?? "";
-    $("#estSub").textContent = { cast: "characters cost nothing", narrate: S.narrate.engine === "gemini" ? "Google AI Studio, free" : `Kokoro, on ${PLACE.computer}`, restyle: "use Restyle clip", cut: "use Assemble film", library: "downloads cost nothing" }[tab] ?? "";
+    $("#estNum").textContent = { cast: "Free", narrate: narrateCost, restyle: editSeconds && S.restyle.video?.path ? `≈ ${editCost(editLength())} credits` : "", cut: "Free", library: "Free" }[tab] ?? "";
+    $("#estSub").textContent = { cast: "characters cost nothing", narrate: S.narrate.engine === "gemini" ? "Google AI Studio, free" : `Kokoro, on ${PLACE.computer}`, restyle: "use Restyle video", cut: "use Assemble film", library: "downloads cost nothing" }[tab] ?? "";
     btn.disabled = true;
   }
 }
@@ -1193,7 +1262,7 @@ async function poll(detailed = false) {
 
 /* ---------- boot ---------- */
 function renderAll() {
-  for (const [id, val] of [["f_project", S.frames.project], ["s_project", S.shots.project], ["n_project", S.narrate.project], ["c_project", S.cut.project], ["e_project", S.cut.project], ["l_project", S.cut.project]]) if ($("#" + id) && !$("#" + id).value) $("#" + id).value = val;
+  for (const [id, val] of [["f_project", S.frames.project], ["s_project", S.shots.project], ["n_project", S.narrate.project], ["c_project", S.cut.project], ["e_project", S.restyle.project], ["l_project", S.cut.project]]) if ($("#" + id) && !$("#" + id).value) $("#" + id).value = val;
   $("#s_model").innerHTML = Object.keys(VIDEO_COST).map((m) => `<option ${m === S.shots.model ? "selected" : ""}>${m}</option>`).join("");
   $("#f_aspect").innerHTML = FRAME_SHAPES.map(([r, name]) => `<option value="${r}" ${r === S.frames.aspect ? "selected" : ""}>${r} ${name}</option>`).join("");
   renderSegs(); renderScenes(); renderCast(); renderNarrate();
@@ -1201,7 +1270,7 @@ function renderAll() {
   if (mus) mus.outerHTML = slotHtml("music", 0, S.cut.music, "Music track");
   if (vo) vo.outerHTML = slotHtml("voiceover", 0, S.cut.voiceover, "Narration");
   $("#c_hold").checked = S.cut.hold;
-  renderClips(); renderCaptions();
+  renderClips(); renderCaptions(); renderRestyle();
   if ($("#n_style")) $("#n_style").value = S.narrate.style ?? "";
   estimate(); save();
 }

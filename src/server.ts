@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, createWriteStream, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +13,7 @@ export const PORT = Number(process.env.FLOW_MCP_PORT ?? 8787);
 export const TOKEN_FILE = join(HOME_DIR, "token");
 const UPLOAD_DIR = join(HOME_DIR, "uploads");
 const STUDIO_HTML = fileURLToPath(new URL("../studio/index.html", import.meta.url));
-const MAX_UPLOAD = 200 * 1024 * 1024;
+const MAX_UPLOAD = 1024 * 1024 * 1024; // what Flow itself takes for a video
 
 const MIME: Record<string, string> = {
   ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".gif": "image/gif",
@@ -39,6 +40,24 @@ function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
     req.on("end", () => ok(Buffer.concat(chunks)));
     req.on("error", fail);
   });
+}
+
+// Straight to disk: a phone video can be hundreds of megabytes, and this process may be Claude's own connector.
+async function saveBody(req: IncomingMessage, path: string, limit: number): Promise<void> {
+  let size = 0;
+  const counted = async function* () {
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length;
+      if (size > limit) throw new Error(`That file is larger than ${Math.round(limit / 1024 ** 3)} GB.`);
+      yield chunk as Buffer;
+    }
+  };
+  try {
+    await pipeline(counted, createWriteStream(path));
+  } catch (err) {
+    rmSync(path, { force: true });
+    throw err;
+  }
 }
 
 const inside = (file: string, dir: string) => resolve(file).startsWith(resolve(dir) + sep);
@@ -97,7 +116,7 @@ export async function startServer(core: Core): Promise<ServerRole> {
       if (req.method === "POST" && url.pathname === "/api/upload") {
         const name = basename(url.searchParams.get("name") ?? "upload").replace(/[^\w.-]+/g, "_");
         const path = join(UPLOAD_DIR, `${randomBytes(4).toString("hex")}-${name}`);
-        writeFileSync(path, await readBody(req, MAX_UPLOAD));
+        await saveBody(req, path, MAX_UPLOAD);
         return json(res, 200, { path });
       }
 

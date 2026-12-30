@@ -15,9 +15,9 @@ process.env.FLOW_MCP_PORT = "8797";
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const { inEnglish } = await import("../dist/chrome.js");
-const { AGENT_SWITCH, CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, isAnnounced, matchScenes, newestNanoBanana } = await import("../dist/flow.js");
+const { AGENT_SWITCH, CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, isAnnounced, matchScenes, newestNanoBanana, pickFresh } = await import("../dist/flow.js");
 const { alignText } = await import("../dist/captions.js");
-const { LocalCore, projectDir, shapes } = await import("../dist/core.js");
+const { LocalCore, editPrompt, editSource, projectDir, shapes } = await import("../dist/core.js");
 const { byteRange } = await import("../dist/server.js");
 const { z } = await import("zod");
 
@@ -231,5 +231,58 @@ describe("the panel's video requests", () => {
     assert.equal((await part.arrayBuffer()).byteLength, 100);
     assert.equal((await (await get(join(dir, "a.mp4"))).arrayBuffer()).byteLength, 1000);
     assert.equal(server.exitCode, null);
+  });
+});
+
+describe("new tiles in the grid", () => {
+  const video = (title, busy = false) => ({ id: `title:${title}`, kind: "video", label: title, busy });
+  const image = (id) => ({ id, kind: "image", label: id, busy: false });
+  test("a new clip on top", () => {
+    assert.deepEqual(pickFresh([video("New"), video("A"), image("i1")], ["title:A", "i1"], "video"), ["title:New"]);
+  });
+  test("a new clip that carries a title already in the grid", () => {
+    assert.deepEqual(pickFresh([video("A"), image("i1"), video("A")], ["i1", "title:A"], "video"), ["title:A"]);
+    assert.deepEqual(pickFresh([video("A"), video("A"), image("i1")], ["title:A", "i1"], "video"), ["title:A"]);
+    assert.deepEqual(pickFresh([video("A"), video("A"), video("A"), video("A")], ["title:A", "title:A", "title:A"], "video"), ["title:A"]);
+  });
+  test("the same when the last tile fell out of the page", () => {
+    assert.deepEqual(pickFresh([video("A"), video("A"), image("i1"), image("i2")], ["title:A", "i1", "i2", "title:A"], "video"), ["title:A"]);
+  });
+  test("two takes with one title", () => {
+    assert.deepEqual(pickFresh([video("T"), video("T"), image("i1")], ["i1"], "video"), ["title:T", "title:T"]);
+  });
+  test("still rendering, an upload, the wrong kind, or nothing new", () => {
+    const before = ["title:A", "i1", "i2"];
+    const old = [video("A"), image("i1"), image("i2")];
+    assert.deepEqual(pickFresh([video("A", true), ...old], before, "video"), []);
+    assert.deepEqual(pickFresh([{ ...video("fm-1-ref1.jpg") }, ...old], before, "video"), []);
+    assert.deepEqual(pickFresh([image("i9"), ...old], before, "video"), []);
+    assert.deepEqual(pickFresh(old, before, "video"), []);
+  });
+});
+
+describe("flow_edit", () => {
+  const core = new LocalCore();
+  const edit = (args) => core.edit(z.object(shapes.edit).parse({ project: "P", ...args }));
+  test("needs one source and something to change", async () => {
+    await assert.rejects(edit({ prompt: "snow" }), /either `video`/);
+    await assert.rejects(edit({ prompt: "snow", asset: "A", video: "/x.mp4" }), /either `video`/);
+    await assert.rejects(edit({ asset: "A" }), /what to change/);
+    await assert.rejects(edit({ asset: "A", prompt: "snow", from: 1 }), /only work with `video`/);
+    await assert.rejects(edit({ asset: "A", background: "/no/such.jpg" }), /File not found/);
+    await assert.rejects(edit({ video: "/no/such.mp4", prompt: "snow" }), /File not found/);
+  });
+  test("a file type Flow does not take", async () => {
+    const file = join(scratch, "a.webm");
+    writeFileSync(file, "x");
+    await assert.rejects(editSource(file), /not .webm/);
+  });
+  test("spending is capped unless the caller says otherwise", () => {
+    assert.equal(z.object(shapes.edit).parse({ project: "P", asset: "A", prompt: "snow", acknowledge_cost: true }).max_credits, 25);
+  });
+  test("the wording", () => {
+    assert.match(editPrompt({ background: "/b.jpg" }), /^Replace the entire background .* first reference image.*Do not add subtitles/);
+    assert.equal(editPrompt({ prompt: "Make it snow" }), "Make it snow. Do not add subtitles, captions or any other text.");
+    assert.equal(editPrompt({ prompt: "Change the sign to OPEN" }), "Change the sign to OPEN.");
   });
 });

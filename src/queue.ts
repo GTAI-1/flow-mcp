@@ -17,7 +17,12 @@ export interface SceneParams {
   reference_images?: string[];
   chain_from?: string;
   reference_from?: string;
+  // An edit works on a video in the project (its title) or on the user's own file (uploaded first).
   edit_asset?: string;
+  edit_video?: string;
+  accept_unknown_cost?: boolean;
+  // The file whose sound goes back under the finished edit.
+  sound_from?: string;
   // Title of a video in the Flow project to lengthen with Flow's Extend; `duration` is the seconds to add (3-10).
   extend_asset?: string;
   agent_scenes?: string[];
