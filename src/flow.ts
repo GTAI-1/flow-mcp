@@ -957,6 +957,40 @@ export async function waitForDownloadedFile(page: Page, watch: DownloadWatch, ti
 }
 
 // Flow reveals a tile's controls on a genuine pointer move, so the mouse is driven to the tile itself.
+// The prompt Flow stored for a finished tile, read by pressing its "Reuse prompt". Tried three times: a tile's menu can
+// fail to open once (2026-12-30: one tile of nine, and the error lost a finished batch). If it never opens, the tile's
+// title stands in: Flow words it from the picture, so it can still match, and at worst one scene is asked for again.
+async function storedPrompt(page: Page, tile: FlowAsset): Promise<string> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      if (attempt) {
+        await dismissOverlays(page);
+        await page.mouse.move(5, 5);
+        await pause(page, 600);
+        await scanGrid(page, (seen) => seen.some((x) => x.id === tile.id));
+      }
+      const el = mediaTile(page, tile.id!);
+      await hoverTile(page, el, attempt ? 900 : 500);
+      // A narrow tile (a portrait shape on the smallest grid size) shows only More options and Animate on hover; Reuse
+      // prompt then sits in the More options menu (2026-12-16, a 4:5 batch: every match timed out after 30 s).
+      const reuse = el.getByRole("button", { name: "Reuse prompt" });
+      const more = el.getByRole("button", { name: "More options", exact: true });
+      // Wait for the hover bar itself, so a slow bar is never mistaken for a narrow tile.
+      await reuse.or(more).filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+      if (await reuse.isVisible().catch(() => false)) await reuse.click({ timeout: 8000 });
+      else {
+        await more.click({ timeout: 8000 });
+        await page.getByRole("menuitem", { name: /Reuse prompt/ }).click({ timeout: 8000 });
+      }
+      await pause(page, 900);
+      return await composerBox(page).innerText({ timeout: 8000 });
+    } catch {
+      // Next try, then the title.
+    }
+  }
+  return tile.name;
+}
+
 async function hoverTile(page: Page, tile: Locator, settleMs = 900): Promise<void> {
   // Centre the tile: scrolled only "into view" it can sit at the bottom edge under the prompt box and the agent's reply
   // card, so the pointer lands on those and the tile's buttons never show (a 22-image batch stopped on image 11 that
@@ -1580,14 +1614,36 @@ export interface FlowAsset {
   id?: string;
 }
 
-// Walks the virtualised grid from the top and collects every tile it passes. Recycled tiles sometimes have no
-// media id yet, so entries are keyed by title and the id is filled in from whichever pass saw it.
+// Adds one screenful of tiles to the ones already seen. A real media id (images) is the tile's identity: Flow titles
+// pictures itself and gives two takes of one scene the same title, and keying by title alone dropped all but the first,
+// so an agent batch counted finished pictures as missing and drew them again (2026-12-31: 6 made, 2 found). A tile
+// without a real id (a video at rest, a recycled tile still loading) is known by its title; a recycled tile's id is
+// filled in when a later pass sees it.
+export function mergeTiles(seen: FlowAsset[], batch: FlowAsset[]): FlowAsset[] {
+  const real = (id?: string) => Boolean(id) && !id!.startsWith("title:");
+  for (const a of batch) {
+    if (!a.name) continue;
+    if (real(a.id)) {
+      if (seen.some((x) => x.id === a.id)) continue;
+      const waiting = seen.find((x) => x.name === a.name && x.kind === a.kind && !real(x.id));
+      if (waiting) waiting.id = a.id;
+      else seen.push({ ...a });
+    } else {
+      const known = seen.find((x) => x.name === a.name);
+      if (!known) seen.push({ ...a });
+      else if (!known.id && a.id) known.id = a.id;
+    }
+  }
+  return seen;
+}
+
+// Walks the virtualised grid from the top and collects every tile it passes.
 async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): Promise<FlowAsset[]> {
   await dismissOverlays(page);
   await showAllMedia(page);
   await pause(page, 600);
   await scrollToTop(page);
-  const seen = new Map<string, FlowAsset>();
+  const seen: FlowAsset[] = [];
   for (let step = 0; step < 200; step++) {
     const batch = await page.evaluate(
       (js) =>
@@ -1603,13 +1659,11 @@ async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): 
         })),
       TILE_ID_JS,
     );
-    for (const a of batch) {
-      if (!a.name || a.collection) continue;
-      const known = seen.get(a.name);
-      if (!known) seen.set(a.name, a);
-      else if (!known.id && a.id) known.id = a.id;
-    }
-    if (stopAt?.([...seen.values()])) break;
+    mergeTiles(
+      seen,
+      batch.filter((a) => !a.collection).map(({ name, kind, id }) => ({ name, kind, id })),
+    );
+    if (stopAt?.([...seen])) break;
     const moved = await page.evaluate(() => {
       const el = document.querySelector(".page-container");
       if (!el) return false;
@@ -1620,7 +1674,7 @@ async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): 
     if (!moved) break;
     await pause(page, 700);
   }
-  return [...seen.values()];
+  return seen;
 }
 
 // Characters live in their own left-nav section. With none yet, Flow shows a template chooser instead, so only
@@ -2566,21 +2620,7 @@ async function agentRound(
   for (const [k, tile] of fresh.entries()) {
     step(job, `matching image ${k + 1} of ${fresh.length} to its scene`);
     await scanGrid(page, (seen) => seen.some((x) => x.id === tile.id));
-    const el = mediaTile(page, tile.id!);
-    await hoverTile(page, el, 500);
-    // A narrow tile (a portrait shape on the smallest grid size) shows only More options and Animate on hover; Reuse
-    // prompt then sits in the More options menu (2026-12-16, a 4:5 batch: every match timed out after 30 s).
-    const reuse = el.getByRole("button", { name: "Reuse prompt" });
-    const more = el.getByRole("button", { name: "More options", exact: true });
-    // Wait for the hover bar itself, so a slow bar is never mistaken for a narrow tile.
-    await reuse.or(more).filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
-    if (await reuse.isVisible().catch(() => false)) await reuse.click({ timeout: 8000 });
-    else {
-      await more.click({ timeout: 8000 });
-      await page.getByRole("menuitem", { name: /Reuse prompt/ }).click({ timeout: 8000 });
-    }
-    await pause(page, 900);
-    prompts.push(await composerBox(page).innerText());
+    prompts.push(await storedPrompt(page, tile));
   }
   await closeAgentSession(page);
 

@@ -15,7 +15,7 @@ process.env.FLOW_MCP_PORT = "8797";
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const { inEnglish } = await import("../dist/chrome.js");
-const { AGENT_SWITCH, CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, isAnnounced, matchScenes, newestNanoBanana, pickFresh } = await import("../dist/flow.js");
+const { AGENT_SWITCH, CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, isAnnounced, matchScenes, mergeTiles, newestNanoBanana, pickFresh } = await import("../dist/flow.js");
 const { alignText } = await import("../dist/captions.js");
 const { LocalCore, editPrompt, editSource, projectDir, shapes } = await import("../dist/core.js");
 const { byteRange } = await import("../dist/server.js");
@@ -79,6 +79,24 @@ describe("extensionOf", () => {
       assert.equal(extensionOf(file), ext);
     });
   }
+});
+
+describe("mergeTiles", () => {
+  const img = (name, id) => ({ name, kind: "image", id });
+  test("two pictures with the same title are two pictures", () => {
+    const seen = mergeTiles([], [img("Man at fridge", "a"), img("Man at fridge", "b"), img("Office", "c")]);
+    mergeTiles(seen, [img("Man at fridge", "b"), img("Office", "c"), img("Man at fridge", "d")]);
+    assert.deepEqual(seen.map((t) => t.id), ["a", "b", "c", "d"]);
+  });
+  test("a tile seen before its id had loaded is filled in, not counted twice", () => {
+    const seen = mergeTiles([], [img("Office", undefined)]);
+    mergeTiles(seen, [img("Office", "c")]);
+    assert.deepEqual(seen, [img("Office", "c")]);
+  });
+  test("videos without an id are still known by their title", () => {
+    const v = { name: "Clip", kind: "video", id: "title:Clip" };
+    assert.equal(mergeTiles(mergeTiles([], [v]), [v, v]).length, 1);
+  });
 });
 
 describe("matchScenes", () => {
