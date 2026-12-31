@@ -234,6 +234,40 @@ describe("the panel's video requests", () => {
   });
 });
 
+describe("the panel's API door", () => {
+  test("only real methods are callable, and no other page may frame the panel", async () => {
+    // Its own home and port, so it cannot disturb the server the test above keeps running.
+    const home = join(scratch, "door-home");
+    const code = `const { startServer } = await import(${JSON.stringify(new URL("../dist/server.js", import.meta.url).href)});
+      console.log(await startServer({ outputs: async () => ({ root: "stub", projects: [] }) }));`;
+    const server = spawn(process.execPath, ["--input-type=module", "-e", code], {
+      stdio: ["ignore", "pipe", "inherit"],
+      env: { ...process.env, FLOW_MCP_HOME: home, FLOW_MCP_PORT: "8798" },
+    });
+    after(() => server.kill());
+    const [role] = await once(server.stdout, "data");
+    assert.equal(String(role).trim(), "owner");
+    const token = readFileSync(join(home, "token"), "utf8");
+
+    // The panel holds the token and its buttons spend credits, so a site the user visits must not be able to frame
+    // it and have their clicks land here.
+    const page = await fetch("http://127.0.0.1:8798/");
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get("content-security-policy"), "frame-ancestors 'none'");
+    assert.equal(page.headers.get("x-frame-options"), "DENY");
+    assert.match(await page.text(), /<!doctype html>/i);
+
+    const post = (method) => fetch(`http://127.0.0.1:8798/api/${method}`, { method: "POST", headers: { "x-flow-token": token }, body: "{}" });
+    // Every object is lent these by Object.prototype; none of them is an API method. Taking the name straight off
+    // the core object used to call them.
+    for (const borrowed of ["constructor", "valueOf", "toString", "hasOwnProperty", "__proto__", "isPrototypeOf"]) {
+      assert.equal((await post(borrowed)).status, 404, borrowed);
+    }
+    assert.deepEqual(await (await post("outputs")).json(), { root: "stub", projects: [] });
+    assert.equal(server.exitCode, null);
+  });
+});
+
 describe("new tiles in the grid", () => {
   const video = (title, busy = false) => ({ id: `title:${title}`, kind: "video", label: title, busy });
   const image = (id) => ({ id, kind: "image", label: id, busy: false });

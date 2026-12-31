@@ -86,6 +86,12 @@ function sendMedia(req: IncomingMessage, res: ServerResponse, file: string) {
   createReadStream(file, range ?? {}).on("error", () => res.destroy()).pipe(res);
 }
 
+// Every method the JSON API answers, with the shape its arguments are checked against. It is built from `shapes`,
+// so a new Core method becomes reachable only once it has one. Reading the name straight off the core object
+// instead (`core[whatever matched \w+]`) also reached everything Object.prototype lends it - constructor, valueOf,
+// toString - none of which was ever meant to be callable over HTTP.
+const API = new Map<string, z.ZodRawShape>(Object.entries(shapes as Record<string, z.ZodRawShape>));
+
 export type ServerRole = "owner" | "client" | "none";
 
 // Serves the Studio panel and a JSON API on localhost. Returns "client" when another flow-mcp process already
@@ -104,7 +110,16 @@ export async function startServer(core: Core): Promise<ServerRole> {
       if (req.method === "GET" && url.pathname === "/api/health") return json(res, 200, { name: "flow-mcp" });
       if (url.pathname === "/favicon.ico") return void res.writeHead(204).end();
       if (req.method === "GET" && url.pathname === "/") {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        // The panel carries the token and its buttons spend credits and move files, so no other page may frame it:
+        // a site the user visits could otherwise put an invisible iframe of it under its own buttons and have the
+        // clicks land here. frame-ancestors is the modern rule, X-Frame-Options the one older browsers read; neither
+        // restricts anything else, so the panel's own inline scripts and styles keep working.
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "content-security-policy": "frame-ancestors 'none'",
+          "x-frame-options": "DENY",
+        });
         return res.end(readFileSync(STUDIO_HTML, "utf8").replace("__FLOW_TOKEN__", token));
       }
 
@@ -120,12 +135,12 @@ export async function startServer(core: Core): Promise<ServerRole> {
         return json(res, 200, { path });
       }
 
-      const method = url.pathname.match(/^\/api\/(\w+)$/)?.[1] as keyof Core | undefined;
-      if (req.method === "POST" && method && typeof core[method] === "function") {
+      const method = url.pathname.match(/^\/api\/(\w+)$/)?.[1];
+      const shape = method ? API.get(method) : undefined;
+      if (req.method === "POST" && method && shape && typeof core[method as keyof Core] === "function") {
         const raw = (await readBody(req, 1024 * 1024)).toString() || "{}";
-        const shape = (shapes as Record<string, z.ZodRawShape>)[method];
-        const args = shape ? z.object(shape).parse(JSON.parse(raw)) : undefined;
-        return json(res, 200, await (core[method] as (a: unknown) => Promise<unknown>)(args));
+        const args = z.object(shape).parse(JSON.parse(raw));
+        return json(res, 200, await (core[method as keyof Core] as (a: unknown) => Promise<unknown>)(args));
       }
       json(res, 404, { error: "Not found." });
     } catch (err) {
