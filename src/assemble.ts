@@ -342,6 +342,17 @@ function musicCurve(points?: { at: number; volume: number }[]): string {
 }
 
 // Joins the scene clips into one film, keeping their own sound and laying music / voiceover on top.
+const FPS = 24;
+
+// Films run at 24 frames a second, so a clip is kept for a whole number of frames: a cut that falls between two frames
+// makes the picture longer than its sound, and the difference adds up over the film.
+export function wholeFrames(from: number | undefined, to: number | undefined, duration: number): { from: number; to: number } {
+  const last = Math.max(1, Math.floor(duration * FPS + 0.01));
+  const a = Math.min(Math.max(0, Math.round((from ?? 0) * FPS)), Math.max(0, last - 5));
+  const b = Math.min(last, Math.max(a + 5, Math.round((to ?? duration) * FPS)));
+  return { from: a / FPS, to: b / FPS };
+}
+
 export async function assemble(o: AssembleOptions): Promise<{ output: string; clips: string[]; duration: number; held_last_frame: number; loudness?: number }> {
   // Clips can now come from anywhere, so the project folder the film is saved into may not exist yet.
   if (o.clips?.length) mkdirSync(o.dir, { recursive: true });
@@ -355,8 +366,7 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
   let infos = await Promise.all(clips.map(probe));
   const windows = clips.map((_, i) => {
     const t = o.trims?.[i];
-    const from = Math.min(Math.max(0, t?.from ?? 0), Math.max(0, infos[i].duration - 0.2));
-    const to = Math.min(infos[i].duration, Math.max(from + 0.2, t?.to ?? infos[i].duration));
+    const { from, to } = wholeFrames(t?.from, t?.to, infos[i].duration);
     const trimmed = from > 0.01 || to < infos[i].duration - 0.01;
     // A take's background noise can sit several dB above the clip before it, so the room "jumps" at the cut: volume
     // levels it, and fades ease it in. Trimmed edges always get a 15 ms fade so a cut never clicks.
@@ -403,10 +413,10 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
     const still = join(work, "last.jpg");
     await run(FFMPEG, ["-y", "-ss", Math.max(0, windows[last].to - 0.1).toFixed(3), "-i", clips[last], "-frames:v", "1", "-q:v", "2", still]).catch(() => undefined);
     const png = await renderEndCard(o.end_card.text, w, h, still, join(work, "card.png"));
-    const seconds = Math.min(10, Math.max(1, o.end_card.seconds ?? 2.5));
+    const seconds = Math.round(Math.min(10, Math.max(1, o.end_card.seconds ?? 2.5)) * FPS) / FPS;
     const card = join(o.dir, `${o.output_name.replace(/[^\w.-]+/g, "_").replace(/\.mp4$/, "")}-endcard.mp4`);
     await run(FFMPEG, [
-      "-y", "-loop", "1", "-t", seconds.toFixed(2), "-i", png, "-f", "lavfi", "-t", seconds.toFixed(2), "-i", "anullsrc=r=48000:cl=stereo",
+      "-y", "-loop", "1", "-t", seconds.toFixed(5), "-i", png, "-f", "lavfi", "-t", seconds.toFixed(5), "-i", "anullsrc=r=48000:cl=stereo",
       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "24", "-c:a", "aac", "-shortest", card,
     ]);
     rmSync(work, { recursive: true, force: true });
@@ -431,7 +441,10 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
   const args: string[] = ["-y"];
   clips.forEach((clip, i) => {
     const win = windows[i];
-    if (win.trimmed) args.push("-ss", win.from.toFixed(3), "-t", (win.to - win.from).toFixed(3));
+    // Only a stop for the decoder: the exact cut is made in the filters below, by frame and by sample. Seeking with -ss
+    // here let the sound slip ahead of the picture at every cut (2026-12-31: 63 ms after three cuts, 246 ms by the
+    // seventh clip, seen as bad lip sync).
+    if (win.trimmed) args.push("-t", (win.to + 0.5).toFixed(3));
     args.push("-i", clip);
   });
   const filters: string[] = [];
@@ -448,7 +461,11 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
   );
   infos.forEach((info, i) => {
     const freeze = hold > 0.05 && i === infos.length - 1 ? `,tpad=stop_mode=clone:stop_duration=${hold.toFixed(2)}` : "";
-    const base = `[${i}:v]${windows[i].crop}scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,setpts=PTS-STARTPTS${Math.abs(windows[i].saturation - 1) > 0.005 ? `,hue=s=${windows[i].saturation.toFixed(3)}` : ""}`;
+    const frames = Math.round(info.duration * FPS);
+    const first = Math.round(windows[i].from * FPS);
+    const cutV = `fps=${FPS},tpad=stop_mode=clone:stop_duration=0.5,trim=start_frame=${first}:end_frame=${first + frames},setpts=PTS-STARTPTS,`;
+    const cutA = `aresample=48000:async=1:first_pts=0,apad=pad_dur=0.5,atrim=start_sample=${first * (48000 / FPS)}:end_sample=${(first + frames) * (48000 / FPS)},asetpts=PTS-STARTPTS`;
+    const base = `[${i}:v]${cutV}${windows[i].crop}scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,setpts=PTS-STARTPTS${Math.abs(windows[i].saturation - 1) > 0.005 ? `,hue=s=${windows[i].saturation.toFixed(3)}` : ""}`;
     const end = `${freeze}[v${i}]`;
     if (blurs[i] > 0) {
       // Blurred copy on top, fading out over soften seconds: the clip opens as soft as the one before ends.
@@ -463,8 +480,8 @@ export async function assemble(o: AssembleOptions): Promise<{ output: string; cl
     }
     filters.push(
       info.hasAudio
-        ? `[${i}:a]atrim=end=${info.duration.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume=${(clipVolume * windows[i].volume).toFixed(3)}${edges(i)}${hold > 0.05 && i === infos.length - 1 ? `,apad=pad_dur=${hold.toFixed(2)}` : ""}[a${i}]`
-        : `anullsrc=r=48000:cl=stereo,atrim=duration=${(info.duration + (i === infos.length - 1 ? hold : 0)).toFixed(2)}[a${i}]`,
+        ? `[${i}:a]${cutA},aformat=channel_layouts=stereo,volume=${(clipVolume * windows[i].volume).toFixed(3)}${edges(i)}${hold > 0.05 && i === infos.length - 1 ? `,apad=pad_dur=${hold.toFixed(2)}` : ""}[a${i}]`
+        : `anullsrc=r=48000:cl=stereo,atrim=duration=${(info.duration + (i === infos.length - 1 ? hold : 0)).toFixed(5)}[a${i}]`,
     );
   });
   let input = clips.length;

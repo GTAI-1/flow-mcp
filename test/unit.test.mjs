@@ -1,7 +1,7 @@
 // Unit tests for the parts of flow-mcp that need no browser: run with `npm test` (it builds first).
 // They load the built files in dist/, with the home and output folders pointed at a throwaway place.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 const { inEnglish } = await import("../dist/chrome.js");
 const { AGENT_SWITCH, CLASSIC_ASPECTS, IMAGE_ASPECTS, QUOTE_LINK, extensionOf, isAnnounced, matchScenes, mergeTiles, newestNanoBanana, pickFresh } = await import("../dist/flow.js");
 const { alignText } = await import("../dist/captions.js");
+const { assemble, wholeFrames } = await import("../dist/assemble.js");
 const { LocalCore, editPrompt, editSource, projectDir, shapes } = await import("../dist/core.js");
 const { byteRange } = await import("../dist/server.js");
 const { z } = await import("zod");
@@ -302,5 +303,39 @@ describe("flow_edit", () => {
     assert.match(editPrompt({ background: "/b.jpg" }), /^Replace the entire background .* first reference image.*Do not add subtitles/);
     assert.equal(editPrompt({ prompt: "Make it snow" }), "Make it snow. Do not add subtitles, captions or any other text.");
     assert.equal(editPrompt({ prompt: "Change the sign to OPEN" }), "Change the sign to OPEN.");
+  });
+});
+
+describe("cutting a film", () => {
+  test("a cut always keeps a whole number of frames", () => {
+    for (const [from, to, d] of [[2.9, 3.35, 6], [0, 5.95, 6], [undefined, undefined, 5.034], [0, 99, 5], [4.99, 5, 5]]) {
+      const w = wholeFrames(from, to, d);
+      assert.ok(Math.abs(w.from * 24 - Math.round(w.from * 24)) < 1e-6 && Math.abs(w.to * 24 - Math.round(w.to * 24)) < 1e-6);
+      assert.ok(w.to > w.from && w.to <= d + 0.001);
+    }
+  });
+
+  // A clip that flashes white and beeps at the same moment, once a second: after many cuts both must still agree.
+  const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
+  test("sound stays on the picture after many cuts", { skip: !hasFfmpeg && "ffmpeg is not installed" }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "flow-sync-"));
+    const clip = join(dir, "clip.mp4");
+    const made = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=160x284:r=24:d=6", "-f", "lavfi", "-i", "aevalsrc='if(lt(mod(t,1),0.125),0.5*sin(2*PI*1000*t),0)':s=44100:d=6.03",
+      "-vf", "drawbox=color=white:t=fill:enable='lt(mod(n,24),3)'", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", clip]);
+    assert.equal(made.status, 0, String(made.stderr));
+    const cuts = [{ from: 2.9, to: 3.35 }, { from: 1.75, to: 2.2 }, { from: 0.8, to: 1.25 }, null, { from: 0, to: 5.95 }, { from: 0, to: 5 }, { from: 0, to: 5.65 }];
+    const film = await assemble({ dir: dir, clips: cuts.map(() => clip), trims: cuts, output_name: "film", music_volume: 0 });
+    const read = (...a) => spawnSync("ffmpeg", ["-v", "error", "-i", film.output, ...a, "-"], { maxBuffer: 1 << 28 }).stdout;
+    const light = read("-vf", "scale=1:1,format=gray", "-f", "rawvideo");
+    const raw = read("-ac", "1", "-ar", "8000", "-f", "s16le");
+    const sound = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + (raw.length & ~1)));
+    const flashes = [...light].flatMap((v, i) => (v > 128 && (light[i - 1] ?? 0) <= 128 ? [i / 24] : []));
+    const beeps = [];
+    for (let i = 0; i < sound.length; i++) if (Math.abs(sound[i]) > 3000 && (!beeps.length || i / 8000 - beeps.at(-1).last > 0.05)) beeps.push({ at: i / 8000, last: i / 8000 });
+      else if (Math.abs(sound[i]) > 3000) beeps.at(-1).last = i / 8000;
+    assert.ok(flashes.length > 20);
+    const off = flashes.map((f) => Math.min(...beeps.map((b) => Math.abs(b.at - f))));
+    rmSync(dir, { recursive: true, force: true });
+    assert.ok(Math.max(...off) < 0.025, `sound is up to ${Math.round(Math.max(...off) * 1000)} ms away from the picture`);
   });
 });
