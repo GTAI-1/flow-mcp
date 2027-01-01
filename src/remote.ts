@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { HOME_DIR } from "./chrome.js";
@@ -32,6 +32,9 @@ function handOver(path: string, seen: Map<string, string>): string {
   }
   const dest = join(dir, `ho-${Date.now().toString(36)}-${basename(path)}`);
   stageCopy(path, dest);
+  // Expire the staged copy based on hand-over time, regardless of the source file's age.
+  const now = new Date();
+  utimesSync(dest, now, now);
   seen.set(path, dest);
   return dest;
 }
